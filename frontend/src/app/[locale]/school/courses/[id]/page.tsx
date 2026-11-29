@@ -223,8 +223,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
     setBulkCancelling(true)
     setShowBulkConfirm(false)
     setError(null)
-    for (const classId of selected) {
-      await apiFetch(`/school/classes/${classId}/`, { method: 'DELETE' }).catch(() => {})
+    for (const cls of cancellableSelected) {
+      await apiFetch(`/school/classes/${cls.id}/`, { method: 'DELETE' }).catch(() => {})
     }
     setSelected(new Set())
     setBulkCancelling(false)
@@ -443,6 +443,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
     : null
 
   const selectableClasses = filteredClasses.filter(c => c.status !== 'cancelled')
+  // Bulk cancel hits exactly what the row button "Cancel lesson" would: the
+  // selected lessons that are shown and still "scheduled" (same rule as the
+  // Lessons page). A completed lesson (attendance taken) stays selectable
+  // for bulk edit, but is never cancelled in bulk.
+  const cancellableSelected = filteredClasses.filter(c => selected.has(c.id) && c.status === 'scheduled')
   const allSelected = selectableClasses.length > 0 && selected.size === selectableClasses.length
   const someSelected = selected.size > 0
   const hasActiveFilters = !!(filterTeachers.length || filterRooms.length || filterStartHours.length || filterDays.length || filterModes.length || filterFrom || filterTo)
@@ -563,13 +568,15 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
                 >
                   {t('bulkEditTitle', { count: selected.size })}
                 </button>
-                <button
-                  onClick={() => setShowBulkConfirm(true)}
-                  disabled={bulkCancelling}
-                  className="flex items-center gap-2 px-4 py-2 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition disabled:opacity-50"
-                >
-                  {bulkCancelling ? t('cancelling') : t('cancelCount', { count: selected.size })}
-                </button>
+                {(cancellableSelected.length > 0 || bulkCancelling) && (
+                  <button
+                    onClick={() => setShowBulkConfirm(true)}
+                    disabled={bulkCancelling}
+                    className="flex items-center gap-2 px-4 py-2 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition disabled:opacity-50"
+                  >
+                    {bulkCancelling ? t('cancelling') : t('cancelCount', { count: cancellableSelected.length })}
+                  </button>
+                )}
               </>
             )}
             {/* Second step after cancellation: this course's cancelled lessons
@@ -588,9 +595,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
 
         {/* Filter dropdowns — multiselezione */}
         <div className="flex items-center gap-2 flex-wrap">
-          <input type="date" value={filterFrom} onChange={e => setFilterFrom(e.target.value)}
+          {/* like every other filter: a new date range clears the selection,
+              so a lesson it hides is never edited or cancelled in bulk */}
+          <input type="date" value={filterFrom} onChange={e => { setFilterFrom(e.target.value); setSelected(new Set()) }}
             className="px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none bg-white" title={t('filterFrom')} />
-          <input type="date" value={filterTo} onChange={e => setFilterTo(e.target.value)}
+          <input type="date" value={filterTo} onChange={e => { setFilterTo(e.target.value); setSelected(new Set()) }}
             className="px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none bg-white" title={t('filterTo')} />
           <MultiFilterSelect label={t('filterAllTeachers')} selected={filterTeachers}
             options={uniqueTeachers.map(tc => ({ value: tc.id, label: tc.name }))}
@@ -828,7 +837,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
       {showBulkConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
           <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full mx-4 space-y-4">
-            <h3 className="font-semibold text-gray-900 text-base">{t('bulkCancelTitle', { count: selected.size })}</h3>
+            <h3 className="font-semibold text-gray-900 text-base">{t('bulkCancelTitle', { count: cancellableSelected.length })}</h3>
             <p className="text-sm text-gray-500">{t('bulkCancelDesc')}</p>
             <div className="flex gap-2 pt-1">
               <button onClick={handleBulkCancel}
