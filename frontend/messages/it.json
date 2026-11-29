@@ -3247,7 +3247,7 @@
       "colCourse": "Corso",
       "colTeacher": "Insegnante",
       "colRoom": "Aula",
-      "colBookings": "Iscritti",
+      "colBookings": "Iscritte",
       "colStatus": "Stato",
       "open": "Apri",
       "attendance": "Presenze",
@@ -3261,7 +3261,11 @@
       "filterMode": "Online/In sede",
       "modeOnline": "🌐 Online",
       "modeInPerson": "📍 In sede",
-      "colMode": "Modalità"
+      "colMode": "Modalità",
+      "filterBookings": "Numero iscritte",
+      "bulkCancelBody": "{count, plural, =0 {Nessuna allieva prenotata: nessun rimborso, nessuna email.} one {Verrà rimborsata # allieva e avvisata via email.} other {Verranno rimborsate # allieve e avvisate via email.}}",
+      "bulkCancelPast": "{count, plural, one {# lezione è già passata: sei sicura che non si sia svolta?} other {# lezioni sono già passate: sei sicura che non si siano svolte?}}",
+      "bulkCancelFailed": "{count, plural, one {# lezione non è stata annullata. Riprova.} other {# lezioni non sono state annullate. Riprova.}}"
     },
     "calendar": {
       "addClass": "+ Aggiungi lezione",

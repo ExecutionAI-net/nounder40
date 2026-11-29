@@ -3261,7 +3261,11 @@
       "filterMode": "Online/Vor Ort",
       "modeOnline": "🌐 Online",
       "modeInPerson": "📍 Vor Ort",
-      "colMode": "Modus"
+      "colMode": "Modus",
+      "filterBookings": "Anzahl Buchungen",
+      "bulkCancelBody": "{count, plural, =0 {Keine Schülerin gebucht: keine Erstattungen, keine E-Mails.} one {# Schülerin wird erstattet und per E-Mail informiert.} other {# Schülerinnen werden erstattet und per E-Mail informiert.}}",
+      "bulkCancelPast": "{count, plural, one {# Stunde ist bereits vorbei: Bist du sicher, dass sie nicht stattgefunden hat?} other {# Stunden sind bereits vorbei: Bist du sicher, dass sie nicht stattgefunden haben?}}",
+      "bulkCancelFailed": "{count, plural, one {# Stunde konnte nicht abgesagt werden. Bitte versuche es erneut.} other {# Stunden konnten nicht abgesagt werden. Bitte versuche es erneut.}}"
     },
     "calendar": {
       "addClass": "+ Kurs hinzufügen",

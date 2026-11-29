@@ -3261,7 +3261,11 @@
       "filterMode": "Online/On-site",
       "modeOnline": "🌐 Online",
       "modeInPerson": "📍 On-site",
-      "colMode": "Mode"
+      "colMode": "Mode",
+      "filterBookings": "Number booked",
+      "bulkCancelBody": "{count, plural, =0 {No student booked: no refunds, no emails.} one {# student will be refunded and emailed.} other {# students will be refunded and emailed.}}",
+      "bulkCancelPast": "{count, plural, one {# lesson is already past: are you sure it was not held?} other {# lessons are already past: are you sure they were not held?}}",
+      "bulkCancelFailed": "{count, plural, one {# lesson could not be cancelled. Please try again.} other {# lessons could not be cancelled. Please try again.}}"
     },
     "calendar": {
       "addClass": "+ Add class",
