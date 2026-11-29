@@ -26,10 +26,13 @@ export default function CalendarPage() {
   const [closures, setClosures] = useState<Closure[]>([])
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState(false)
+  // The week the first lessons are read for: the calendar is told, so it
+  // knows which period the lessons it starts with belong to
+  const [range] = useState(getCurrentWeekRange)
 
   useEffect(() => {
     async function load() {
-      const { from, to } = getCurrentWeekRange()
+      const { from, to } = range
 
       type TeachersResponse = { teachers: { teachers: { id: string; name: string } | null }[] }
       type StudentRow = { students: { id: string; name: string; first_name?: string; last_name?: string } }
@@ -53,7 +56,7 @@ export default function CalendarPage() {
       setLoaded(true)
     }
     load().catch(() => setError(true))
-  }, [])
+  }, [range])
 
   if (error) return <div className="text-sm text-red-600">{t('loadError')}</div>
   if (!loaded) return <div className="text-sm text-gray-400">{t('loading')}</div>
@@ -61,6 +64,7 @@ export default function CalendarPage() {
   return (
     <CalendarClient
       initialLessons={lessons}
+      initialRange={range}
       teacherOptions={teacherOptions}
       studentOptions={studentOptions}
       initialCourses={courses}

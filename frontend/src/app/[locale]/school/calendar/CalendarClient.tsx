@@ -143,6 +143,7 @@ function getClosureForDate(dateStr: string, closures: Closure[]): Closure | null
 
 interface Props {
   initialLessons: Lesson[]
+  initialRange: { from: string; to: string }
   teacherOptions: TeacherOption[]
   studentOptions: StudentOption[]
   initialCourses: CourseOption[]
@@ -157,7 +158,7 @@ function chipStyle(l: { status: string; courses?: { color?: string | null } | nu
     : { backgroundColor: l.courses?.color ?? '#6B1F3A', color: '#fff' }
 }
 
-export default function CalendarClient({ initialLessons, teacherOptions, studentOptions, initialCourses, initialClosures }: Props) {
+export default function CalendarClient({ initialLessons, initialRange, teacherOptions, studentOptions, initialCourses, initialClosures }: Props) {
   const t = useTranslations('school.calendar')
   const tClosure = useTranslations('closureDates')
   // Iniziali del giorno per la vista anno, nella lingua dell'utente
@@ -177,6 +178,10 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
     if (window.innerWidth < 768) setMode('day')
   }, [])
   const [lessons, setLessons] = useState<Lesson[]>(initialLessons)
+  // Il periodo a cui appartengono le lezioni in memoria. Non è sempre quello a
+  // schermo: mentre se ne carica un altro, o se la lettura fallisce, restano
+  // le lezioni di prima
+  const [lessonsRange, setLessonsRange] = useState(initialRange)
   const [closures, setClosures] = useState<Closure[]>(initialClosures)
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<Lesson | null>(null)
@@ -249,6 +254,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
     setLoading(true)
     try {
       setLessons(await apiFetch<Lesson[]>(`/school/lessons-feed/?from=${from}&to=${to}`))
+      setLessonsRange({ from, to })
     } catch { /* keep previous lessons on error */ }
     setLoading(false)
   }, [from, to])
@@ -398,13 +404,17 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
           onChange={setFilterFormat}
         />
         {/* Secondo passo dopo l'annullamento: le annullate dell'intervallo
-            mostrato spariscono da tutti i calendari */}
-        <PurgeCancelledButton
-          from={from}
-          to={to}
-          count={lessons.filter(l => l.status === 'cancelled').length}
-          onDone={() => { setSelected(null); fetchLessons() }}
-        />
+            mostrato spariscono da tutti i calendari. Solo quando le lezioni in
+            memoria sono di quell'intervallo: altrimenti il numero sul bottone
+            (e nella conferma) sarebbe di un periodo e l'eliminazione di un altro */}
+        {lessonsRange.from === from && lessonsRange.to === to && (
+          <PurgeCancelledButton
+            from={from}
+            to={to}
+            count={lessons.filter(l => l.status === 'cancelled').length}
+            onDone={() => { setSelected(null); fetchLessons() }}
+          />
+        )}
 
         <MultiSelectFilter
           label={t('allClients')}
