@@ -1372,7 +1372,10 @@ class HQReportsDetailedView(APIView):
         from bookings.models import Booking
         from students.models import Student, StudentPackage
 
-        students = list(Student.objects.select_related("school").order_by("name")[:2000])
+        # The whole network: this read used to stop at the first 2000 by name,
+        # which dropped the students sorting last and froze "total students"
+        # at 2000 with nothing saying so.
+        students = list(Student.objects.select_related("school").order_by("name", "id"))
 
         book_agg: dict = {}
         for booking in Booking.objects.filter(booked_at__date__gte=date_from, booked_at__date__lte=date_to):
