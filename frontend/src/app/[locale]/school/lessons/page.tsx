@@ -34,7 +34,7 @@ type Tab = 'upcoming' | 'past' | 'all'
 
 export default function SchoolLessonsPage() {
   const t = useTranslations('school.lessons')
-  // la selezione multipla usa le stesse etichette di Corsi → lezioni
+  // selezione multipla e "Annulla N lezioni": stesse etichette di Corsi → lezioni
   const tBulk = useTranslations('school.courses.detail')
   const uiLocale = useLocale()
   const [schoolLang, setSchoolLang] = useState<string | null>(null)
@@ -57,9 +57,8 @@ export default function SchoolLessonsPage() {
 
   // Selezione multipla → "Annulla N lezioni" (come in Corsi → lezioni)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [bulkCancelling, setBulkCancelling] = useState(false)
   const [showBulkConfirm, setShowBulkConfirm] = useState(false)
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null)
-  const [bulkFailed, setBulkFailed] = useState(0)
 
   // Finestra del feed, ampia: 1 anno indietro / 1 anno avanti. Una sola
   // definizione: la usa il caricamento e anche "Elimina le annullate", che
@@ -152,25 +151,17 @@ export default function SchoolLessonsPage() {
     })
   }
 
-  // Una DELETE per lezione, come il bottone di riga (rimborso + email +
-  // stato "annullata"). Quelle non riuscite restano selezionate per riprovare.
+  // Come in Corsi → lezioni: una DELETE per lezione (rimborso + email +
+  // stato "annullata"), poi la tabella si ricarica
   async function handleBulkCancel() {
-    const ids = selectedRows.map(r => r.id)
+    setBulkCancelling(true)
     setShowBulkConfirm(false)
-    setBulkFailed(0)
-    setBulkProgress({ done: 0, total: ids.length })
-    const failed: string[] = []
-    try {
-      for (const id of ids) {
-        try { await apiFetch(`/school/classes/${id}/`, { method: 'DELETE' }) } catch { failed.push(id) }
-        setBulkProgress(p => p && { ...p, done: p.done + 1 })
-      }
-      setSelected(new Set(failed))
-      setBulkFailed(failed.length)
-      await load()
-    } finally {
-      setBulkProgress(null)
+    for (const r of selectedRows) {
+      await apiFetch(`/school/classes/${r.id}/`, { method: 'DELETE' }).catch(() => {})
     }
+    setSelected(new Set())
+    setBulkCancelling(false)
+    load()
   }
 
   const inputCls = 'px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#6B1F3A]/20 bg-white'
@@ -184,16 +175,13 @@ export default function SchoolLessonsPage() {
         </div>
         <div className="flex items-start gap-2 flex-wrap">
           {/* Primo passo: annulla le lezioni selezionate nella tabella */}
-          {(selectedRows.length > 0 || bulkProgress) && (
+          {(selectedRows.length > 0 || bulkCancelling) && (
             <button
-              type="button"
               onClick={() => setShowBulkConfirm(true)}
-              disabled={!!bulkProgress}
-              className="text-xs px-3 py-1.5 rounded-lg bg-red-500 text-white font-medium hover:bg-red-600 transition disabled:opacity-50"
+              disabled={bulkCancelling}
+              className="flex items-center gap-2 px-4 py-2 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition disabled:opacity-50"
             >
-              {bulkProgress
-                ? `${tBulk('cancelling')} ${bulkProgress.done}/${bulkProgress.total}`
-                : tBulk('cancelCount', { count: selectedRows.length })}
+              {bulkCancelling ? tBulk('cancelling') : tBulk('cancelCount', { count: selectedRows.length })}
             </button>
           )}
           {/* Secondo passo dopo l'annullamento: le annullate della finestra
@@ -244,10 +232,6 @@ export default function SchoolLessonsPage() {
         )}
       </div>
 
-      {bulkFailed > 0 && (
-        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">{t('bulkCancelFailed', { count: bulkFailed })}</div>
-      )}
-
       <div className="bg-white rounded-xl border border-gray-100 overflow-x-auto">
         {loading ? (
           <div className="p-8 text-center text-sm text-gray-400">{t('loading')}</div>
@@ -262,7 +246,7 @@ export default function SchoolLessonsPage() {
                     type="checkbox"
                     checked={allSelected}
                     onChange={toggleSelectAll}
-                    disabled={!selectable.length || !!bulkProgress}
+                    disabled={!selectable.length || bulkCancelling}
                     aria-label={tBulk('selectAll')}
                     title={tBulk('selectAll')}
                     className="block w-4 h-4 rounded border-gray-300 accent-brand cursor-pointer disabled:opacity-30 disabled:cursor-default"
@@ -283,7 +267,7 @@ export default function SchoolLessonsPage() {
                       type="checkbox"
                       checked={canCancel(r) && selected.has(r.id)}
                       onChange={() => toggleSelect(r.id)}
-                      disabled={!canCancel(r) || !!bulkProgress}
+                      disabled={!canCancel(r) || bulkCancelling}
                       className="block w-4 h-4 rounded border-gray-300 accent-brand cursor-pointer disabled:opacity-30 disabled:cursor-default"
                     />
                   </td>
@@ -353,31 +337,25 @@ export default function SchoolLessonsPage() {
       </div>
       <p className="text-xs text-gray-400 mt-3">{t('countShown', { count: filtered.length })}</p>
 
-      {/* Conferma dell'annullamento in blocco: dice quante allieve verranno
-          rimborsate e se fra le selezionate ci sono lezioni già passate */}
-      {showBulkConfirm && selectedRows.length > 0 && (() => {
-        const refunded = selectedRows.reduce((n, r) => n + r.current_bookings, 0)
-        const past = selectedRows.filter(r => r.date < today).length
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-            <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full mx-4 space-y-4">
-              <h3 className="font-semibold text-gray-900 text-base">{tBulk('bulkCancelTitle', { count: selectedRows.length })}</h3>
-              <p className="text-sm text-gray-500">{t('bulkCancelBody', { count: refunded })}</p>
-              {past > 0 && <p className="text-sm text-amber-700">{t('bulkCancelPast', { count: past })}</p>}
-              <div className="flex gap-2 pt-1">
-                <button onClick={handleBulkCancel}
-                  className="flex-1 px-4 py-2.5 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition">
-                  {tBulk('yesCancelAll')}
-                </button>
-                <button onClick={() => setShowBulkConfirm(false)}
-                  className="flex-1 px-4 py-2.5 border border-gray-200 text-gray-600 rounded-lg text-sm hover:bg-gray-50 transition">
-                  {tBulk('goBack')}
-                </button>
-              </div>
+      {/* Conferma dell'annullamento in blocco: la stessa di Corsi → lezioni */}
+      {showBulkConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full mx-4 space-y-4">
+            <h3 className="font-semibold text-gray-900 text-base">{tBulk('bulkCancelTitle', { count: selectedRows.length })}</h3>
+            <p className="text-sm text-gray-500">{tBulk('bulkCancelDesc')}</p>
+            <div className="flex gap-2 pt-1">
+              <button onClick={handleBulkCancel}
+                className="flex-1 px-4 py-2.5 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition">
+                {tBulk('yesCancelAll')}
+              </button>
+              <button onClick={() => setShowBulkConfirm(false)}
+                className="flex-1 px-4 py-2.5 border border-gray-200 text-gray-600 rounded-lg text-sm hover:bg-gray-50 transition">
+                {tBulk('goBack')}
+              </button>
             </div>
           </div>
-        )
-      })()}
+        </div>
+      )}
     </div>
   )
 }

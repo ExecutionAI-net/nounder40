@@ -3262,10 +3262,7 @@
       "modeOnline": "🌐 Online",
       "modeInPerson": "📍 Presencial",
       "colMode": "Modalidad",
-      "filterBookings": "Número de inscritas",
-      "bulkCancelBody": "{count, plural, =0 {Ninguna alumna reservada: sin reembolsos ni emails.} one {Se reembolsará a # alumna y se le avisará por email.} other {Se reembolsará a # alumnas y se les avisará por email.}}",
-      "bulkCancelPast": "{count, plural, one {# clase ya ha pasado: ¿seguro que no se impartió?} other {# clases ya han pasado: ¿seguro que no se impartieron?}}",
-      "bulkCancelFailed": "{count, plural, one {No se pudo cancelar # clase. Inténtalo de nuevo.} other {No se pudieron cancelar # clases. Inténtalo de nuevo.}}"
+      "filterBookings": "Número de inscritas"
     },
     "calendar": {
       "addClass": "+ Añadir clase",

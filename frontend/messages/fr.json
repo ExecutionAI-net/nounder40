@@ -3262,10 +3262,7 @@
       "modeOnline": "🌐 En ligne",
       "modeInPerson": "📍 Sur place",
       "colMode": "Mode",
-      "filterBookings": "Nombre d'inscrites",
-      "bulkCancelBody": "{count, plural, =0 {Aucune élève inscrite : aucun remboursement, aucun email.} one {# élève sera remboursée et prévenue par email.} other {# élèves seront remboursées et prévenues par email.}}",
-      "bulkCancelPast": "{count, plural, one {# cours est déjà passé : êtes-vous sûre qu'il n'a pas eu lieu ?} other {# cours sont déjà passés : êtes-vous sûre qu'ils n'ont pas eu lieu ?}}",
-      "bulkCancelFailed": "{count, plural, one {# cours n'a pas pu être annulé. Réessayez.} other {# cours n'ont pas pu être annulés. Réessayez.}}"
+      "filterBookings": "Nombre d'inscrites"
     },
     "calendar": {
       "addClass": "+ Ajouter un cours",
