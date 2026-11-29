@@ -631,21 +631,30 @@ class StudentLessonsView(APIView):
 
 class HQStudentsListView(APIView):
     """GET /api/hq/students/?q= — network-wide student list for HQ selectors
-    (e.g. the shop's manual-sale student search)."""
+    (e.g. the shop's manual-sale student search).
+
+    The whole network, with no cap: the shop's picker downloads the list once
+    and filters it as HQ types, so a student left out of the response cannot
+    be found at all. It used to stop at the first 1000 by name, and nothing
+    said the rest was missing (Carlo, 2026-11-29). What keeps it cheap is the
+    shape — four columns read as plain values in one query, no model
+    instances."""
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         if not is_hq(request.user):
             raise PermissionDenied("HQ only.")
-        qs = Student.objects.select_related("school").order_by("name")
+        qs = Student.objects.order_by("name", "id")
         q = request.query_params.get("q")
         if q:
             qs = qs.filter(Q(name__icontains=q) | Q(email__icontains=q))
         return Response([
             {
-                "id": str(s.id), "name": s.name, "email": s.email,
-                "schools": {"name": s.school.name} if s.school_id else None,
+                "id": str(pk), "name": name, "email": email,
+                "schools": {"name": school_name} if school_id else None,
             }
-            for s in qs[:1000]
+            for pk, name, email, school_id, school_name in qs.values_list(
+                "id", "name", "email", "school_id", "school__name"
+            )
         ])
