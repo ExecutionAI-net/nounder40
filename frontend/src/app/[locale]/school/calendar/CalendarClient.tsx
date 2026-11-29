@@ -55,10 +55,6 @@ function monthNames(locale: string): string[] {
   )
 }
 
-// Il giorno di una data è quello LOCALE (toISODate). Passare da toISOString
-// lo leggeva in UTC: a est di Greenwich la mezzanotte locale è ancora il
-// giorno prima, e ogni casella del mese mostrava le lezioni del giorno prima.
-
 function getWeekDates(anchor: Date) {
   const day = anchor.getDay()
   const monday = new Date(anchor)
@@ -105,12 +101,20 @@ function getRangeForMode(anchor: Date, mode: ViewMode): { from: string; to: stri
   return { from: `${year}-01-01`, to: `${year}-12-31` }
 }
 
+// Stesso giorno del mese d'arrivo, o il suo ultimo se è più corto: con
+// setMonth il 31 gennaio + 1 mese diventava il 3 marzo e febbraio si saltava
+function shiftMonths(anchor: Date, months: number): Date {
+  const d = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1)
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+  d.setDate(Math.min(anchor.getDate(), lastDay))
+  return d
+}
+
 function navigate(anchor: Date, mode: ViewMode, dir: -1 | 1): Date {
+  if (mode === 'month') return shiftMonths(anchor, dir)
+  if (mode === 'year') return shiftMonths(anchor, dir * 12)
   const d = new Date(anchor)
-  if (mode === 'day') d.setDate(d.getDate() + dir)
-  else if (mode === 'week') d.setDate(d.getDate() + dir * 7)
-  else if (mode === 'month') d.setMonth(d.getMonth() + dir)
-  else d.setFullYear(d.getFullYear() + dir)
+  d.setDate(d.getDate() + (mode === 'day' ? dir : dir * 7))
   return d
 }
 

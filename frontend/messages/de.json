@@ -3975,6 +3975,7 @@
       "statusFull": "Ausgebucht",
       "spotsAvailable": "{count, plural, one {# freier Platz} other {# freie Plätze}}",
       "moreLessons": "+{count} weitere",
+      "loading": "Laden…",
       "lessonsCount": "{count, plural, one {# Stunde} other {# Stunden}}",
       "scopeMine": "Meine Stunden",
       "scopeAll": "Alle Stunden",

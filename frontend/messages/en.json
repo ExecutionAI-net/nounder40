@@ -3975,6 +3975,7 @@
       "statusFull": "Full",
       "spotsAvailable": "{count, plural, one {# spot available} other {# spots available}}",
       "moreLessons": "+{count} more",
+      "loading": "Loading…",
       "lessonsCount": "{count, plural, one {# lesson} other {# lessons}}",
       "scopeMine": "My lessons",
       "scopeAll": "All lessons",

@@ -35,10 +35,6 @@ type StudentIndexRow = { id: string; name: string; lesson_ids: string[] }
 
 type ViewMode = 'day' | 'week' | 'month' | 'year'
 
-// The day of a date is the LOCAL one (toISODate). Going through toISOString
-// read it in UTC: east of Greenwich local midnight is still the day before,
-// and every cell of the month showed the lessons of the previous day.
-
 function getWeekDates(anchor: Date) {
   const day = anchor.getDay()
   const monday = new Date(anchor)
@@ -85,12 +81,21 @@ function getRangeForMode(anchor: Date, mode: ViewMode): { from: string; to: stri
   return { from: `${year}-01-01`, to: `${year}-12-31` }
 }
 
+// Same day of the month it lands on, or its last one if that month is
+// shorter: with setMonth, 31 January + 1 month became 3 March and February
+// was skipped
+function shiftMonths(anchor: Date, months: number): Date {
+  const d = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1)
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+  d.setDate(Math.min(anchor.getDate(), lastDay))
+  return d
+}
+
 function navigate(anchor: Date, mode: ViewMode, dir: -1 | 1): Date {
+  if (mode === 'month') return shiftMonths(anchor, dir)
+  if (mode === 'year') return shiftMonths(anchor, dir * 12)
   const d = new Date(anchor)
-  if (mode === 'day') d.setDate(d.getDate() + dir)
-  else if (mode === 'week') d.setDate(d.getDate() + dir * 7)
-  else if (mode === 'month') d.setMonth(d.getMonth() + dir)
-  else d.setFullYear(d.getFullYear() + dir)
+  d.setDate(d.getDate() + (mode === 'day' ? dir : dir * 7))
   return d
 }
 
@@ -317,7 +322,7 @@ export default function TeacherCalendarPage() {
               </div>
               <div className="p-4 min-h-64">
                 {loading ? (
-                  <p className="text-xs text-gray-300">{t('noLessons')}</p>
+                  <p className="text-xs text-gray-300">{t('loading')}</p>
                 ) : lessonsForDay(toISODate(anchor)).length === 0 ? (
                   <p className="text-sm text-gray-400 text-center mt-8">{t('emptyStateMonth')}</p>
                 ) : (
@@ -375,7 +380,7 @@ export default function TeacherCalendarPage() {
                   const isToday = dateStr === today
                   return (
                     <div key={i} className={`p-2 border-r border-gray-100 last:border-r-0 space-y-1.5 ${isToday ? 'bg-gray-800/5' : ''}`}>
-                      {loading && i === 0 && <div className="text-xs text-gray-300 mt-2">{t('noLessons')}</div>}
+                      {loading && i === 0 && <div className="text-xs text-gray-300 mt-2">{t('loading')}</div>}
                       {dayLessons.map((l) => (
                         <button
                           key={l.id}
