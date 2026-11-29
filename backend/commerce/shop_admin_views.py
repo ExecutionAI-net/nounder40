@@ -217,7 +217,9 @@ class HQShopSalesView(APIView):
         qs = (
             ShopSale.objects.select_related("product", "student", "school")
             .only(*own, "product__name", "student__name", "school__name")
-            .order_by("-sold_at", "-created_at")
+            # `id` last: the lines of one cart are written together and can
+            # share a timestamp, and the register must not reshuffle on reload
+            .order_by("-sold_at", "-created_at", "id")
         )
         return Response(ShopSaleSerializer(qs, many=True).data)
 
