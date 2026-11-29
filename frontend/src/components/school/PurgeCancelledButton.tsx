@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { apiFetch } from '@/lib/api/client'
 import { useArmedAction } from '@/lib/useArmedAction'
@@ -10,6 +10,11 @@ import { useArmedAction } from '@/lib/useArmedAction'
 // POST /school/classes/purge-cancelled/ {from, to, course_id?} — salta quelle
 // con prenotazioni ancora confermate (vanno prima annullate davvero).
 // Giallo, non grigio: deve saltare all'occhio in cima alla pagina (Carlo).
+//
+// Il numero sul bottone e nella conferma lo dà il server (GET sullo stesso
+// indirizzo, stessa regola dell'eliminazione). `count` sono le annullate che
+// la pagina ha in elenco: comprendono quelle che il server salta, quindi dice
+// solo SE chiedere il numero vero e quando richiederlo (a ogni cambio).
 export default function PurgeCancelledButton({
   from,
   to,
@@ -27,6 +32,20 @@ export default function PurgeCancelledButton({
 }) {
   const t = useTranslations('school.deleteLesson')
   const [error, setError] = useState<string | null>(null)
+  // null = il numero vero non è ancora arrivato
+  const [deletable, setDeletable] = useState<number | null>(null)
+  useEffect(() => {
+    setDeletable(null)
+    if (count <= 0) return
+    let alive = true
+    const params = new URLSearchParams({ from, to, ...(courseId ? { course_id: courseId } : {}) })
+    apiFetch<{ deletable: number }>(`/school/classes/purge-cancelled/?${params}`)
+      .then(res => { if (alive) setDeletable(typeof res?.deletable === 'number' ? res.deletable : count) })
+      // senza risposta resta il numero della pagina, come prima
+      .catch(() => { if (alive) setDeletable(count) })
+    return () => { alive = false }
+  }, [from, to, courseId, count])
+  const shown = deletable ?? count
   const { armed, busy, trigger } = useArmedAction(async () => {
     setError(null)
     try {
@@ -38,21 +57,24 @@ export default function PurgeCancelledButton({
     } catch {
       setError(t('errorFailed'))
     }
-  }, { confirm: () => t('bulkConfirm', { count }) })
+  }, { confirm: () => t('bulkConfirm', { count: shown }) })
 
-  if (count <= 0) return null
+  // niente da eliminare: nessuna annullata, o solo annullate che restano
+  // (presenze o prenotazioni ancora attive)
+  if (count <= 0 || deletable === 0) return null
   return (
-    <span className="inline-flex flex-col items-start gap-1">
+    // finché il numero vero non arriva il bottone tiene il posto senza vedersi
+    <span className={`inline-flex flex-col items-start gap-1 ${deletable === null ? 'invisible' : ''}`}>
       <button
         type="button"
         onClick={trigger}
-        disabled={busy}
+        disabled={busy || deletable === null}
         title={t('hint')}
         className={`text-xs px-3 py-1.5 rounded-lg transition disabled:opacity-50 ${
           armed ? 'bg-amber-500 text-white hover:bg-amber-600' : 'bg-amber-50 border border-amber-300 text-amber-700 hover:bg-amber-100'
         } ${className}`}
       >
-        {busy ? t('deleting') : armed ? t('armed') : t('bulk', { count })}
+        {busy ? t('deleting') : armed ? t('armed') : t('bulk', { count: shown })}
       </button>
       {error && <span className="text-[11px] text-red-500">{error}</span>}
     </span>

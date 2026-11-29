@@ -1304,36 +1304,53 @@ class SchoolClassPurgeView(APIView):
         return Response({"deleted": 1})
 
 
+def _purgeable_cancelled(school_id, params):
+    """The cancelled lessons a bulk purge deletes for `params` {from, to,
+    course_id?}; None when the range is missing. Same rule as
+    _purge_refusal(): a confirmed seat or attendance history keeps the
+    lesson. One definition for the purge and for the number on its button."""
+    from_ = parse_date(params.get("from"), "from")
+    to = parse_date(params.get("to"), "to")
+    if not from_ or not to:
+        return None
+    course_id = parse_uuid(params.get("course_id"), "course_id")
+    qs = (
+        Lesson.objects.filter(school_id=school_id, status=Lesson.Status.CANCELLED, date__gte=from_, date__lte=to)
+        .exclude(bookings__status__in=_LIVE_BOOKING_STATUSES)
+        .exclude(attendance__isnull=False)
+    )
+    return qs.filter(course_id=course_id) if course_id else qs
+
+
 class SchoolCancelledLessonsPurgeView(APIView):
     """POST /api/school/classes/purge-cancelled/ {from, to, course_id?} --
     the same, for every cancelled lesson of the school in a date range (the
     calendar's / lessons list's "delete the cancelled ones" button). Lessons
-    that still hold a confirmed booking are skipped, same rule as above."""
+    that still hold a confirmed booking are skipped, same rule as above.
+
+    GET ?from=&to=&course_id= -> {deletable}: how many the POST would delete
+    right now. The button shows this number: the cancelled lessons a page
+    has listed include the ones skipped here, so counting those said "3" and
+    deleted 1."""
 
     permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        school_id = _school_id(request)
+        if not school_id:
+            return Response({"error": "no_active_school"}, status=400)
+        qs = _purgeable_cancelled(school_id, request.query_params)
+        if qs is None:
+            return Response({"error": "from and to are required"}, status=400)
+        return Response({"deletable": qs.count()})
 
     def post(self, request):
         school_id = _school_id(request)
         if not school_id:
             return Response({"error": "no_active_school"}, status=400)
-        body = ensure_object_body(request.data)
-        from_ = parse_date(body.get("from"), "from")
-        to = parse_date(body.get("to"), "to")
-        if not from_ or not to:
+        qs = _purgeable_cancelled(school_id, ensure_object_body(request.data))
+        if qs is None:
             return Response({"error": "from and to are required"}, status=400)
-        course_id = parse_uuid(body.get("course_id"), "course_id")
-
-        # Same rule as _purge_refusal(): a confirmed seat or attendance
-        # history keeps the lesson.
-        qs = (
-            Lesson.objects.filter(
-                school_id=school_id, status=Lesson.Status.CANCELLED, date__gte=from_, date__lte=to
-            )
-            .exclude(bookings__status__in=_LIVE_BOOKING_STATUSES)
-            .exclude(attendance__isnull=False)
-        )
-        if course_id:
-            qs = qs.filter(course_id=course_id)
         rows = list(qs.values_list("id", "teacher_id"))
         if not rows:
             return Response({"deleted": 0})
