@@ -256,13 +256,22 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
   const shownRange = useRef({ from, to })
   useEffect(() => { shownRange.current = { from, to } }, [from, to])
 
+  // Più letture dello stesso periodo (aggiornamenti dal server, "Riprova"):
+  // vale la risposta dell'ultima richiesta, non l'ultima ad arrivare
+  const readSeq = useRef(0)
+
   const fetchLessons = useCallback(async () => {
+    // chiamata rimasta da un periodo già lasciato (dopo un'eliminazione finita
+    // tardi): non c'è niente da leggere, e non deve lasciare "Caricamento…"
+    if (shownRange.current.from !== from || shownRange.current.to !== to) return
+    const read = ++readSeq.current
     setLoading(true)
+    setLoadFailed(false)
     let data: Lesson[] | null = null
     try {
       data = await apiFetch<Lesson[]>(`/school/lessons-feed/?from=${from}&to=${to}`)
     } catch { /* keep previous lessons on error */ }
-    if (shownRange.current.from !== from || shownRange.current.to !== to) return
+    if (read !== readSeq.current) return
     if (data) {
       setLessons(data)
       setLessonsRange({ from, to })
@@ -314,7 +323,12 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
       .filter(Boolean)
   )] as string[]
 
-  const filteredLessons = lessons.filter(l => {
+  // Le lezioni in memoria sono di un altro periodo e quelle di questo non sono
+  // arrivate: non si mostrano (sarebbero un pezzo del periodo, o un altro), e
+  // il giorno non può dire "nessuna lezione"
+  const periodMissing = loadFailed && (lessonsRange.from !== from || lessonsRange.to !== to)
+
+  const filteredLessons = (periodMissing ? [] : lessons).filter(l => {
     if (filterLocation.length && !filterLocation.includes(l.school_rooms?.school_locations?.name ?? '')) return false
     if (filterRoom.length && !filterRoom.includes(l.school_rooms?.name ?? '')) return false
     if (filterTeacher.length && !filterTeacher.includes(l.teachers?.name ?? '')) return false
@@ -344,9 +358,6 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
   }
 
   const today = toISODate(new Date())
-  // Le lezioni in memoria sono di un altro periodo e quelle di questo non sono
-  // arrivate: il giorno non può dire "nessuna lezione"
-  const periodMissing = loadFailed && (lessonsRange.from !== from || lessonsRange.to !== to)
 
   return (
     <div>
@@ -427,8 +438,12 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
             Nascosto, non tolto: tiene il posto e i filtri accanto non saltano */}
         <span className={`contents ${lessonsRange.from === from && lessonsRange.to === to ? '' : 'invisible'}`}>
           <PurgeCancelledButton
+            // un periodo nuovo riparte da capo (niente "clicca di nuovo" rimasto
+            // dal periodo di prima); a ogni rilettura delle lezioni richiede il numero
+            key={`${from}|${to}`}
             from={from}
             to={to}
+            refreshKey={lessons}
             count={lessons.filter(l => l.status === 'cancelled').length}
             onDone={() => { setSelected(null); fetchLessons() }}
           />

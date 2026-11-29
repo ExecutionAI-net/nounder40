@@ -170,8 +170,15 @@ export default function TeacherCalendarPage() {
   const shownQuery = useRef(query)
   useEffect(() => { shownQuery.current = query }, [query])
 
+  // Several reads of the same query (server updates, "Try again"): the answer
+  // of the last request counts, not the last one to arrive
+  const readSeq = useRef(0)
+
   const fetchLessons = useCallback(async () => {
+    if (shownQuery.current !== query) return
+    const read = ++readSeq.current
     setLoading(true)
+    setLoadFailed(false)
     const [rows, index] = await Promise.all([
       // a failed read keeps the lessons already on screen and says so: it
       // used to come back as an empty list, and the lessons vanished
@@ -179,7 +186,7 @@ export default function TeacherCalendarPage() {
       // the students filter is lookup data: the calendar renders without it
       apiFetch<StudentIndexRow[]>(`/teacher/lessons-students/${query}`).catch((): StudentIndexRow[] => []),
     ])
-    if (shownQuery.current !== query) return
+    if (read !== readSeq.current) return
     if (Array.isArray(rows)) {
       setLessons(rows)
       setStudentIndex(Array.isArray(index) ? index : [])
@@ -220,7 +227,12 @@ export default function TeacherCalendarPage() {
     studentIndex.filter(s => filterStudents.includes(s.id)).flatMap(s => s.lesson_ids)
   )
 
-  const filteredLessons = lessons.filter(l => {
+  // The lessons in memory answer another query (period, scope or school) and
+  // this one's never came: they are not shown under it, and the day cannot
+  // claim there are no lessons
+  const periodMissing = loadFailed && lessonsQuery !== query
+
+  const filteredLessons = (periodMissing ? [] : lessons).filter(l => {
     if (filterLocation.length && !filterLocation.includes(l.location_name ?? '')) return false
     if (filterRoom.length && !filterRoom.includes(l.room_name ?? '')) return false
     if (filterTeacher.length && !filterTeacher.includes(l.teacher ?? '')) return false
@@ -238,9 +250,6 @@ export default function TeacherCalendarPage() {
   }
 
   const today = toISODate(new Date())
-  // The lessons in memory answer another query and this one's never came:
-  // the day cannot claim there are no lessons
-  const periodMissing = loadFailed && lessonsQuery !== query
 
   return (
     <div>
