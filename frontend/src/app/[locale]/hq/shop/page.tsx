@@ -2146,10 +2146,12 @@ function StudentPicker({ students, loading = false, failed = false, onRetry, val
   // Digitare non toglie l'allieva scelta (in modifica cancellerebbe scuola e
   // commissione senza avviso): cambia solo scegliendo un'altra o con la ×.
   // Se si esce senza scegliere, il campo torna al nome di quella scelta.
+  // Senza un'allieva scelta il campo torna vuoto: un nome scritto e mai scelto
+  // resterebbe a schermo come se lo fosse, e la vendita partirebbe senza allieva.
   function leave() {
     setTimeout(() => {
       setListOpen(false)
-      if (value) setQuery(selectedName)
+      setQuery(value ? selectedName : '')
     }, 150)
   }
   const menuOpen = listOpen && (!value || query !== selectedName)
@@ -2164,6 +2166,8 @@ function StudentPicker({ students, loading = false, failed = false, onRetry, val
             setListOpen(true)
           }}
           onFocus={() => setListOpen(true)}
+          // anche con il campo già attivo (dopo la ×, che non toglie il fuoco)
+          onClick={() => setListOpen(true)}
           onBlur={leave}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -2191,7 +2195,12 @@ function StudentPicker({ students, loading = false, failed = false, onRetry, val
           </button>
         )}
         {menuOpen && (
-          <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
+          <div
+            // un clic nel menu (riga del totale, avviso) non toglie il fuoco al
+            // campo: uscendo, il menu si chiuderebbe
+            onMouseDown={(e) => e.preventDefault()}
+            className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto"
+          >
             {failed && (
               // sempre in vista quando la lettura è fallita: le righe sotto,
               // se ci sono, vengono dall'elenco di prima e possono essere incomplete
