@@ -14,6 +14,7 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import Role
 from schools.models import School
@@ -24,13 +25,15 @@ User = get_user_model()
 URL = "/api/hq/students/"
 
 
-def _api(role=Role.HQ, sub_role="owner"):
+def _api(role=Role.HQ):
+    """A real JWT, as the shop sends it: the HQ section guard is middleware
+    that reads the token itself and never sees `force_authenticate`."""
     user = User.objects.create(
         email=f"u-{uuid.uuid4().hex[:8]}@example.com", role=role, roles=[role],
-        hq_sub_role=sub_role if role == Role.HQ else "",
+        hq_sub_role="owner" if role == Role.HQ else "",
     )
     api = APIClient()
-    api.force_authenticate(user=user)
+    api.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
     return api
 
 
@@ -68,19 +71,26 @@ def test_a_student_past_the_first_thousand_by_name_is_in_the_list():
     }
 
 
-def test_the_whole_list_is_one_query():
-    """No cap is affordable because the list stays one light query, however
-    many students and schools there are."""
+def test_the_list_is_one_query_however_many_students():
+    """No cap is affordable because the list stays one light query: more
+    students and more schools add rows, never queries."""
     barcelona, madrid = _school("Barcelona"), _school("Madrid")
-    for i in range(6):
-        _student(f"Student {i}", school=(barcelona, madrid, None)[i % 3])
-
     api = _api()
-    with CaptureQueriesContext(connection) as queries:
-        rows = api.get(URL).json()
 
-    assert len(rows) == 6
-    assert len(queries) == 1, [q["sql"] for q in queries]
+    def queries_for_the_list():
+        with CaptureQueriesContext(connection) as queries:
+            rows = api.get(URL).json()
+        return len(rows), [q["sql"] for q in queries if '"students"' in q["sql"]], len(queries)
+
+    _student("Student 0", school=barcelona)
+    one_row, one_students_sql, one_total = queries_for_the_list()
+    for i in range(1, 7):
+        _student(f"Student {i}", school=(barcelona, madrid, None)[i % 3])
+    seven_rows, seven_students_sql, seven_total = queries_for_the_list()
+
+    assert (one_row, seven_rows) == (1, 7)
+    assert len(seven_students_sql) == 1, seven_students_sql
+    assert seven_total == one_total
 
 
 def test_rows_are_sorted_by_name_and_carry_the_school():

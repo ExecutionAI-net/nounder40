@@ -637,8 +637,8 @@ class HQStudentsListView(APIView):
     and filters it as HQ types, so a student left out of the response cannot
     be found at all. It used to stop at the first 1000 by name, and nothing
     said the rest was missing (Carlo, 2026-11-29). What keeps it cheap is the
-    shape — four columns read as plain values in one query, no model
-    instances."""
+    shape — id, name, e-mail and the school's name read as plain values in
+    one query (one join), no model instances."""
 
     permission_classes = [IsAuthenticated]
 
