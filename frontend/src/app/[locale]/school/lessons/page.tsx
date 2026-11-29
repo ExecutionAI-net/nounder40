@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState, useCallback } from 'react'
+import BulkCancelLessonsButton from '@/components/school/BulkCancelLessonsButton'
 import CancelLessonButton from '@/components/school/CancelLessonButton'
 import DeleteLessonButton from '@/components/school/DeleteLessonButton'
 import PurgeCancelledButton from '@/components/school/PurgeCancelledButton'
@@ -34,7 +35,7 @@ type Tab = 'upcoming' | 'past' | 'all'
 
 export default function SchoolLessonsPage() {
   const t = useTranslations('school.lessons')
-  // selezione multipla e "Annulla N lezioni": stesse etichette di Corsi → lezioni
+  // "Seleziona tutto": la stessa etichetta di Corsi → lezioni
   const tBulk = useTranslations('school.courses.detail')
   const uiLocale = useLocale()
   const [schoolLang, setSchoolLang] = useState<string | null>(null)
@@ -55,10 +56,11 @@ export default function SchoolLessonsPage() {
   const [modes, setModes] = useState<string[]>([])
   const [booked, setBooked] = useState<string[]>([])
 
-  // Selezione multipla → "Annulla N lezioni" (come in Corsi → lezioni)
+  // Selezione multipla → "Annulla N lezioni" (BulkCancelLessonsButton)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [bulkCancelling, setBulkCancelling] = useState(false)
-  const [showBulkConfirm, setShowBulkConfirm] = useState(false)
+  // Come in Corsi → lezioni: cambiare scheda o filtro azzera la selezione,
+  // così è spuntato solo ciò che si è scelto nella vista che si sta guardando
+  const clearingSelection = <T,>(set: (v: T) => void) => (v: T) => { set(v); setSelected(new Set()) }
 
   // Finestra del feed, ampia: 1 anno indietro / 1 anno avanti. Una sola
   // definizione: la usa il caricamento e anche "Elimina le annullate", che
@@ -128,8 +130,8 @@ export default function SchoolLessonsPage() {
   // evento speciale passato: lì DELETE annulla l'intero evento (biglietti
   // non rimborsati, email a tutte)
   const canCancel = useCallback((r: Row) => r.status === 'scheduled' && (r.date >= today || !r.courses?.is_special_event), [today])
-  // La selezione vale solo per le righe mostrate: una lezione nascosta da un
-  // filtro o dalla scheda non viene mai annullata in blocco
+  // Contano solo le righe mostrate e ancora annullabili (una riga selezionata
+  // e poi annullata dal suo bottone esce dal conto)
   const selectable = useMemo(() => filtered.filter(canCancel), [filtered, canCancel])
   const selectedRows = useMemo(() => selectable.filter(r => selected.has(r.id)), [selectable, selected])
   const allSelected = selectable.length > 0 && selectedRows.length === selectable.length
@@ -151,19 +153,6 @@ export default function SchoolLessonsPage() {
     })
   }
 
-  // Come in Corsi → lezioni: una DELETE per lezione (rimborso + email +
-  // stato "annullata"), poi la tabella si ricarica
-  async function handleBulkCancel() {
-    setBulkCancelling(true)
-    setShowBulkConfirm(false)
-    for (const r of selectedRows) {
-      await apiFetch(`/school/classes/${r.id}/`, { method: 'DELETE' }).catch(() => {})
-    }
-    setSelected(new Set())
-    setBulkCancelling(false)
-    load()
-  }
-
   const inputCls = 'px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#6B1F3A]/20 bg-white'
 
   return (
@@ -175,15 +164,7 @@ export default function SchoolLessonsPage() {
         </div>
         <div className="flex items-start gap-2 flex-wrap">
           {/* Primo passo: annulla le lezioni selezionate nella tabella */}
-          {(selectedRows.length > 0 || bulkCancelling) && (
-            <button
-              onClick={() => setShowBulkConfirm(true)}
-              disabled={bulkCancelling}
-              className="flex items-center gap-2 px-4 py-2 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition disabled:opacity-50"
-            >
-              {bulkCancelling ? tBulk('cancelling') : tBulk('cancelCount', { count: selectedRows.length })}
-            </button>
-          )}
+          <BulkCancelLessonsButton lessonIds={selectedRows.map(r => r.id)} onDone={() => { setSelected(new Set()); load() }} />
           {/* Secondo passo dopo l'annullamento: le annullate della finestra
               caricata spariscono da tutti i calendari */}
           <PurgeCancelledButton
@@ -198,7 +179,7 @@ export default function SchoolLessonsPage() {
       {/* Tabs */}
       <div className="inline-flex bg-gray-100 rounded-xl p-1 mb-4">
         {(['upcoming', 'past', 'all'] as Tab[]).map(k => (
-          <button key={k} onClick={() => setTab(k)}
+          <button key={k} onClick={() => clearingSelection(setTab)(k)}
             className={`px-4 py-1.5 rounded-lg text-sm font-medium transition ${tab === k ? 'bg-white shadow text-gray-900' : 'text-gray-500'}`}>
             {t(`tab_${k}`)}
           </button>
@@ -209,23 +190,23 @@ export default function SchoolLessonsPage() {
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <div className="flex items-center gap-1.5">
           <label className="text-xs text-gray-400">{t('from')}</label>
-          <input type="date" value={from} onChange={e => setFrom(e.target.value)} className={inputCls} />
+          <input type="date" value={from} onChange={e => clearingSelection(setFrom)(e.target.value)} className={inputCls} />
         </div>
         <div className="flex items-center gap-1.5">
           <label className="text-xs text-gray-400">{t('to')}</label>
-          <input type="date" value={to} onChange={e => setTo(e.target.value)} className={inputCls} />
+          <input type="date" value={to} onChange={e => clearingSelection(setTo)(e.target.value)} className={inputCls} />
         </div>
         {/* corso per primo, poi lo stesso ordine della pagina Corsi: insegnanti, giorni, orari, sedi, aule, modalità; in coda il numero di iscritte */}
-        <MultiSelectFilter label={t('allCourses')} options={courseList.map(n => ({ value: n, label: n }))} selected={course} onChange={setCourse} />
-        <MultiSelectFilter label={t('allTeachers')} options={teachers.map(n => ({ value: n, label: n }))} selected={teacher} onChange={setTeacher} />
-        <MultiSelectFilter label={t('allDays')} options={dayList} selected={days} onChange={setDays} />
-        <MultiSelectFilter label={t('allTimes')} options={hourList.map(h => ({ value: h, label: h }))} selected={hours} onChange={setHours} />
-        <MultiSelectFilter label={t('allLocations')} options={locationList.map(n => ({ value: n, label: n }))} selected={locations} onChange={setLocations} />
-        <MultiSelectFilter label={t('allRooms')} options={rooms.map(n => ({ value: n, label: n }))} selected={room} onChange={setRoom} />
-        <MultiSelectFilter label={t('filterMode')} options={[{ value: 'inperson', label: t('modeInPerson') }, { value: 'online', label: t('modeOnline') }]} selected={modes} onChange={setModes} />
-        <MultiSelectFilter label={t('filterBookings')} options={bookedList.map(n => ({ value: n, label: n }))} selected={booked} onChange={setBooked} />
+        <MultiSelectFilter label={t('allCourses')} options={courseList.map(n => ({ value: n, label: n }))} selected={course} onChange={clearingSelection(setCourse)} />
+        <MultiSelectFilter label={t('allTeachers')} options={teachers.map(n => ({ value: n, label: n }))} selected={teacher} onChange={clearingSelection(setTeacher)} />
+        <MultiSelectFilter label={t('allDays')} options={dayList} selected={days} onChange={clearingSelection(setDays)} />
+        <MultiSelectFilter label={t('allTimes')} options={hourList.map(h => ({ value: h, label: h }))} selected={hours} onChange={clearingSelection(setHours)} />
+        <MultiSelectFilter label={t('allLocations')} options={locationList.map(n => ({ value: n, label: n }))} selected={locations} onChange={clearingSelection(setLocations)} />
+        <MultiSelectFilter label={t('allRooms')} options={rooms.map(n => ({ value: n, label: n }))} selected={room} onChange={clearingSelection(setRoom)} />
+        <MultiSelectFilter label={t('filterMode')} options={[{ value: 'inperson', label: t('modeInPerson') }, { value: 'online', label: t('modeOnline') }]} selected={modes} onChange={clearingSelection(setModes)} />
+        <MultiSelectFilter label={t('filterBookings')} options={bookedList.map(n => ({ value: n, label: n }))} selected={booked} onChange={clearingSelection(setBooked)} />
         {(from || to || course.length > 0 || teacher.length > 0 || days.length > 0 || hours.length > 0 || locations.length > 0 || room.length > 0 || modes.length > 0 || booked.length > 0) && (
-          <button onClick={() => { setFrom(''); setTo(''); setCourse([]); setTeacher([]); setDays([]); setHours([]); setLocations([]); setRoom([]); setModes([]); setBooked([]) }}
+          <button onClick={() => { setFrom(''); setTo(''); setCourse([]); setTeacher([]); setDays([]); setHours([]); setLocations([]); setRoom([]); setModes([]); setBooked([]); setSelected(new Set()) }}
             className="text-xs text-gray-400 hover:text-gray-600 underline">
             {t('clearFilters')}
           </button>
@@ -246,7 +227,7 @@ export default function SchoolLessonsPage() {
                     type="checkbox"
                     checked={allSelected}
                     onChange={toggleSelectAll}
-                    disabled={!selectable.length || bulkCancelling}
+                    disabled={!selectable.length}
                     aria-label={tBulk('selectAll')}
                     title={tBulk('selectAll')}
                     className="block w-4 h-4 rounded border-gray-300 accent-brand cursor-pointer disabled:opacity-30 disabled:cursor-default"
@@ -267,7 +248,7 @@ export default function SchoolLessonsPage() {
                       type="checkbox"
                       checked={canCancel(r) && selected.has(r.id)}
                       onChange={() => toggleSelect(r.id)}
-                      disabled={!canCancel(r) || bulkCancelling}
+                      disabled={!canCancel(r)}
                       className="block w-4 h-4 rounded border-gray-300 accent-brand cursor-pointer disabled:opacity-30 disabled:cursor-default"
                     />
                   </td>
@@ -336,26 +317,6 @@ export default function SchoolLessonsPage() {
         )}
       </div>
       <p className="text-xs text-gray-400 mt-3">{t('countShown', { count: filtered.length })}</p>
-
-      {/* Conferma dell'annullamento in blocco: la stessa di Corsi → lezioni */}
-      {showBulkConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full mx-4 space-y-4">
-            <h3 className="font-semibold text-gray-900 text-base">{tBulk('bulkCancelTitle', { count: selectedRows.length })}</h3>
-            <p className="text-sm text-gray-500">{tBulk('bulkCancelDesc')}</p>
-            <div className="flex gap-2 pt-1">
-              <button onClick={handleBulkCancel}
-                className="flex-1 px-4 py-2.5 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition">
-                {tBulk('yesCancelAll')}
-              </button>
-              <button onClick={() => setShowBulkConfirm(false)}
-                className="flex-1 px-4 py-2.5 border border-gray-200 text-gray-600 rounded-lg text-sm hover:bg-gray-50 transition">
-                {tBulk('goBack')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

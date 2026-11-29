@@ -1,6 +1,7 @@
 ﻿'use client'
 
 import { useEffect, useRef, useState, use, useMemo } from 'react'
+import BulkCancelLessonsButton from '@/components/school/BulkCancelLessonsButton'
 import CancelLessonButton from '@/components/school/CancelLessonButton'
 import DeleteLessonButton from '@/components/school/DeleteLessonButton'
 import PurgeCancelledButton from '@/components/school/PurgeCancelledButton'
@@ -84,8 +85,6 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
 
   // Bulk selection
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [bulkCancelling, setBulkCancelling] = useState(false)
-  const [showBulkConfirm, setShowBulkConfirm] = useState(false)
 
   // Filters
   // Filtri multiselezione + intervallo date
@@ -217,18 +216,6 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
       .sort((a, b) => a.date.localeCompare(b.date))
     setClasses(classRows)
     setLoading(false)
-  }
-
-  async function handleBulkCancel() {
-    setBulkCancelling(true)
-    setShowBulkConfirm(false)
-    setError(null)
-    for (const cls of cancellableSelected) {
-      await apiFetch(`/school/classes/${cls.id}/`, { method: 'DELETE' }).catch(() => {})
-    }
-    setSelected(new Set())
-    setBulkCancelling(false)
-    loadAll()
   }
 
   async function handleAddClass() {
@@ -561,24 +548,18 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
 
           <div className="flex items-center gap-2 flex-wrap">
             {someSelected && (
-              <>
-                <button
-                  onClick={openBulkEdit}
-                  className="flex items-center gap-2 px-4 py-2 bg-[#6B1F3A] text-white rounded-lg text-sm font-medium hover:bg-[#5a1930] transition"
-                >
-                  {t('bulkEditTitle', { count: selected.size })}
-                </button>
-                {(cancellableSelected.length > 0 || bulkCancelling) && (
-                  <button
-                    onClick={() => setShowBulkConfirm(true)}
-                    disabled={bulkCancelling}
-                    className="flex items-center gap-2 px-4 py-2 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition disabled:opacity-50"
-                  >
-                    {bulkCancelling ? t('cancelling') : t('cancelCount', { count: cancellableSelected.length })}
-                  </button>
-                )}
-              </>
+              <button
+                onClick={openBulkEdit}
+                className="flex items-center gap-2 px-4 py-2 bg-[#6B1F3A] text-white rounded-lg text-sm font-medium hover:bg-[#5a1930] transition"
+              >
+                {t('bulkEditTitle', { count: selected.size })}
+              </button>
             )}
+            {/* "Cancel N lessons" + its confirmation: the same component as the Lessons page */}
+            <BulkCancelLessonsButton
+              lessonIds={cancellableSelected.map(c => c.id)}
+              onDone={() => { setError(null); setSelected(new Set()); loadAll() }}
+            />
             {/* Second step after cancellation: this course's cancelled lessons
                 disappear from every calendar (same button as the Lessons page) */}
             {cancelledRange && (
@@ -830,26 +811,6 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
               </div>
             </div>
           ))}
-        </div>
-      )}
-
-      {/* Bulk cancel confirmation modal */}
-      {showBulkConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full mx-4 space-y-4">
-            <h3 className="font-semibold text-gray-900 text-base">{t('bulkCancelTitle', { count: cancellableSelected.length })}</h3>
-            <p className="text-sm text-gray-500">{t('bulkCancelDesc')}</p>
-            <div className="flex gap-2 pt-1">
-              <button onClick={handleBulkCancel}
-                className="flex-1 px-4 py-2.5 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition">
-                {t('yesCancelAll')}
-              </button>
-              <button onClick={() => setShowBulkConfirm(false)}
-                className="flex-1 px-4 py-2.5 border border-gray-200 text-gray-600 rounded-lg text-sm hover:bg-gray-50 transition">
-                {t('goBack')}
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>
