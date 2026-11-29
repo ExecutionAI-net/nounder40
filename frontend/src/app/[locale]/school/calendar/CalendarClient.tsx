@@ -10,7 +10,7 @@ import { apiFetch } from '@/lib/api/client'
 import { formatClosureDate, schoolClosedDate } from '@/lib/lesson-closure'
 import { useAuth } from '@/lib/api/auth-context'
 import { openSchoolCalendarSocket } from '@/lib/ws'
-import { formatDate, formatDateWeekday } from '@/lib/format-date'
+import { formatDate, formatDateWeekday, toISODate } from '@/lib/format-date'
 
 export type Lesson = {
   id: string
@@ -55,9 +55,9 @@ function monthNames(locale: string): string[] {
   )
 }
 
-function toISO(d: Date) {
-  return d.toISOString().split('T')[0]
-}
+// Il giorno di una data è quello LOCALE (toISODate). Passare da toISOString
+// lo leggeva in UTC: a est di Greenwich la mezzanotte locale è ancora il
+// giorno prima, e ogni casella del mese mostrava le lezioni del giorno prima.
 
 function getWeekDates(anchor: Date) {
   const day = anchor.getDay()
@@ -86,19 +86,19 @@ function getMonthDates(anchor: Date) {
 
 function getRangeForMode(anchor: Date, mode: ViewMode): { from: string; to: string } {
   if (mode === 'day') {
-    const s = toISO(anchor)
+    const s = toISODate(anchor)
     return { from: s, to: s }
   }
   if (mode === 'week') {
     const dates = getWeekDates(anchor)
-    return { from: toISO(dates[0]), to: toISO(dates[6]) }
+    return { from: toISODate(dates[0]), to: toISODate(dates[6]) }
   }
   if (mode === 'month') {
     const year = anchor.getFullYear()
     const month = anchor.getMonth()
     return {
-      from: toISO(new Date(year, month, 1)),
-      to: toISO(new Date(year, month + 1, 0)),
+      from: toISODate(new Date(year, month, 1)),
+      to: toISODate(new Date(year, month + 1, 0)),
     }
   }
   const year = anchor.getFullYear()
@@ -319,7 +319,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
     return filteredLessons.filter((l) => l.date === dateStr)
   }
 
-  const today = toISO(new Date())
+  const today = toISODate(new Date())
 
   return (
     <div>
@@ -479,7 +479,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
         <div className="flex-1 min-w-0">
           {/* DAY VIEW */}
           {mode === 'day' && (() => {
-            const dateStr = toISO(anchor)
+            const dateStr = toISODate(anchor)
             const closure = getClosureForDate(dateStr, closures)
             return (
               <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
@@ -543,8 +543,8 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
               <div className="min-w-[700px]">
               <div className="grid grid-cols-7 border-b border-gray-100">
                 {getWeekDates(anchor).map((d, i) => {
-                  const isToday = toISO(d) === today
-                  const closure = getClosureForDate(toISO(d), closures)
+                  const isToday = toISODate(d) === today
+                  const closure = getClosureForDate(toISODate(d), closures)
                   return (
                     <div key={i} className={`p-3 text-center border-r border-gray-100 last:border-r-0 ${closure ? 'bg-amber-50' : isToday ? 'bg-[#6B1F3A]/5' : ''}`}>
                       <p className="text-xs text-gray-400 font-medium">{weekDayNames[i]}</p>
@@ -560,7 +560,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
               </div>
               <div className="grid grid-cols-7 min-h-96">
                 {getWeekDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const dayLessons = lessonsForDay(dateStr)
                   const isToday = dateStr === today
                   const closure = getClosureForDate(dateStr, closures)
@@ -600,7 +600,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
               </div>
               <div className="grid grid-cols-7">
                 {getMonthDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const inMonth = d.getMonth() === anchor.getMonth()
                   const isToday = dateStr === today
                   const dayLessons = lessonsForDay(dateStr)
@@ -635,7 +635,14 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
                             </button>
                           ))}
                           {dayLessons.length > (closure ? 2 : 3) && (
-                            <p className="text-xs text-gray-400 pl-1">+{dayLessons.length - (closure ? 2 : 3)} more</p>
+                            // le altre lezioni del giorno: apre la vista Giorno
+                            <button
+                              type="button"
+                              onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
+                              className="w-full text-left text-xs font-medium text-[#6B1F3A] pl-1 py-0.5 rounded hover:bg-[#6B1F3A]/5 hover:underline transition"
+                            >
+                              {t('moreLessons', { count: dayLessons.length - (closure ? 2 : 3) })}
+                            </button>
                           )}
                         </div>
                       )}
@@ -661,10 +668,10 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
                   d.setDate(1 - startOffset + i)
                   return d
                 })
-                const monthLessons = filteredLessons.filter((l) => {
-                  const lDate = new Date(l.date)
-                  return lDate.getFullYear() === year && lDate.getMonth() === mi
-                })
+                // per testo, non per Date: `new Date('2026-11-01')` è mezzanotte
+                // UTC, che a ovest di Greenwich cade nel mese prima
+                const monthPrefix = `${year}-${String(mi + 1).padStart(2, '0')}-`
+                const monthLessons = filteredLessons.filter((l) => l.date.startsWith(monthPrefix))
                 const lessonDates = new Set(monthLessons.map((l) => l.date))
 
                 return (
@@ -682,7 +689,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
                     </div>
                     <div className="grid grid-cols-7 gap-y-0.5">
                       {cells.map((d, i) => {
-                        const dateStr = toISO(d)
+                        const dateStr = toISODate(d)
                         const inMonth = d.getMonth() === mi
                         const isToday = dateStr === today
                         const hasLesson = lessonDates.has(dateStr)

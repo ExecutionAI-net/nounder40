@@ -8,7 +8,7 @@ import { openSchoolCalendarSocket, openTeacherCalendarSocket } from '@/lib/ws'
 import { schoolParam, scopeParam, useTeacherSchool, useTeacherScope } from '@/lib/teacher-scope'
 import ScopeToggle from '@/components/teacher/ScopeToggle'
 import MultiSelectFilter from '@/components/ui/MultiSelectFilter'
-import { formatDate, formatDateWeekday } from '@/lib/format-date'
+import { formatDate, formatDateWeekday, toISODate } from '@/lib/format-date'
 
 type Lesson = {
   id: string
@@ -35,9 +35,9 @@ type StudentIndexRow = { id: string; name: string; lesson_ids: string[] }
 
 type ViewMode = 'day' | 'week' | 'month' | 'year'
 
-function toISO(d: Date) {
-  return d.toISOString().split('T')[0]
-}
+// The day of a date is the LOCAL one (toISODate). Going through toISOString
+// read it in UTC: east of Greenwich local midnight is still the day before,
+// and every cell of the month showed the lessons of the previous day.
 
 function getWeekDates(anchor: Date) {
   const day = anchor.getDay()
@@ -66,19 +66,19 @@ function getMonthDates(anchor: Date) {
 
 function getRangeForMode(anchor: Date, mode: ViewMode): { from: string; to: string } {
   if (mode === 'day') {
-    const s = toISO(anchor)
+    const s = toISODate(anchor)
     return { from: s, to: s }
   }
   if (mode === 'week') {
     const dates = getWeekDates(anchor)
-    return { from: toISO(dates[0]), to: toISO(dates[6]) }
+    return { from: toISODate(dates[0]), to: toISODate(dates[6]) }
   }
   if (mode === 'month') {
     const year = anchor.getFullYear()
     const month = anchor.getMonth()
     return {
-      from: toISO(new Date(year, month, 1)),
-      to: toISO(new Date(year, month + 1, 0)),
+      from: toISODate(new Date(year, month, 1)),
+      to: toISODate(new Date(year, month + 1, 0)),
     }
   }
   const year = anchor.getFullYear()
@@ -216,7 +216,7 @@ export default function TeacherCalendarPage() {
     return filteredLessons.filter((l) => l.date === dateStr)
   }
 
-  const today = toISO(new Date())
+  const today = toISODate(new Date())
 
   return (
     <div>
@@ -310,7 +310,7 @@ export default function TeacherCalendarPage() {
           {/* DAY VIEW */}
           {mode === 'day' && (
             <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
-              <div className={`p-4 border-b border-gray-100 ${today === toISO(anchor) ? 'bg-gray-800/5' : ''}`}>
+              <div className={`p-4 border-b border-gray-100 ${today === toISODate(anchor) ? 'bg-gray-800/5' : ''}`}>
                 <p className="text-sm font-semibold text-gray-700">
                   {formatDateWeekday(anchor, uiLocale, 'long')}
                 </p>
@@ -318,13 +318,13 @@ export default function TeacherCalendarPage() {
               <div className="p-4 min-h-64">
                 {loading ? (
                   <p className="text-xs text-gray-300">{t('noLessons')}</p>
-                ) : lessonsForDay(toISO(anchor)).length === 0 ? (
+                ) : lessonsForDay(toISODate(anchor)).length === 0 ? (
                   <p className="text-sm text-gray-400 text-center mt-8">{t('emptyStateMonth')}</p>
                 ) : (
                   <div className="space-y-2">
                     {/* Array.prototype.sort è stabile: a parità di ora resta l'ordine
                         del server, cioè quello dei corsi scelto dalla scuola. */}
-                    {lessonsForDay(toISO(anchor))
+                    {lessonsForDay(toISODate(anchor))
                       .sort((a, b) => a.start_time.localeCompare(b.start_time))
                       .map((l) => (
                         <button
@@ -359,7 +359,7 @@ export default function TeacherCalendarPage() {
               <div className="min-w-[700px]">
               <div className="grid grid-cols-7 border-b border-gray-100">
                 {getWeekDates(anchor).map((d, i) => {
-                  const isToday = toISO(d) === today
+                  const isToday = toISODate(d) === today
                   return (
                     <div key={i} className={`p-3 text-center border-r border-gray-100 last:border-r-0 ${isToday ? 'bg-gray-800/5' : ''}`}>
                       <p className="text-xs text-gray-400 font-medium">{DAYS_SHORT[i]}</p>
@@ -370,7 +370,7 @@ export default function TeacherCalendarPage() {
               </div>
               <div className="grid grid-cols-7 min-h-96">
                 {getWeekDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const dayLessons = lessonsForDay(dateStr)
                   const isToday = dateStr === today
                   return (
@@ -409,7 +409,7 @@ export default function TeacherCalendarPage() {
               </div>
               <div className="grid grid-cols-7">
                 {getMonthDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const inMonth = d.getMonth() === anchor.getMonth()
                   const isToday = dateStr === today
                   const dayLessons = lessonsForDay(dateStr)
@@ -438,7 +438,14 @@ export default function TeacherCalendarPage() {
                             </button>
                           ))}
                           {dayLessons.length > 3 && (
-                            <p className="text-xs text-gray-400 pl-1">{t('moreLessons', { count: dayLessons.length - 3 })}</p>
+                            // the rest of the day's lessons: opens the Day view
+                            <button
+                              type="button"
+                              onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
+                              className="w-full text-left text-xs font-medium text-gray-700 pl-1 py-0.5 rounded hover:bg-gray-800/5 hover:underline transition"
+                            >
+                              {t('moreLessons', { count: dayLessons.length - 3 })}
+                            </button>
                           )}
                         </div>
                       )}
@@ -464,10 +471,10 @@ export default function TeacherCalendarPage() {
                   d.setDate(1 - startOffset + i)
                   return d
                 })
-                const monthLessons = filteredLessons.filter((l) => {
-                  const lDate = new Date(l.date)
-                  return lDate.getFullYear() === year && lDate.getMonth() === mi
-                })
+                // by text, not by Date: `new Date('2026-11-01')` is UTC midnight,
+                // which west of Greenwich falls in the month before
+                const monthPrefix = `${year}-${String(mi + 1).padStart(2, '0')}-`
+                const monthLessons = filteredLessons.filter((l) => l.date.startsWith(monthPrefix))
                 const lessonDates = new Set(monthLessons.map((l) => l.date))
 
                 return (
@@ -485,7 +492,7 @@ export default function TeacherCalendarPage() {
                     </div>
                     <div className="grid grid-cols-7 gap-y-0.5">
                       {cells.map((d, i) => {
-                        const dateStr = toISO(d)
+                        const dateStr = toISODate(d)
                         const inMonth = d.getMonth() === mi
                         const isToday = dateStr === today
                         const hasLesson = lessonDates.has(dateStr)

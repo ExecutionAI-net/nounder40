@@ -3305,6 +3305,7 @@
       "viewMonth": "Mese",
       "viewWeek": "Settimana",
       "viewYear": "Anno",
+      "moreLessons": "+{count} altre",
       "weekdayInitials": "L,M,M,G,V,S,D",
       "monthClasses": "{count, plural, one {# lezione} other {# lezioni}}",
       "addClassTitle": "Aggiungi lezione a un corso esistente",

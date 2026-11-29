@@ -3305,6 +3305,7 @@
       "viewMonth": "Month",
       "viewWeek": "Week",
       "viewYear": "Year",
+      "moreLessons": "+{count} more",
       "weekdayInitials": "M,T,W,T,F,S,S",
       "monthClasses": "{count, plural, one {# class} other {# classes}}",
       "addClassTitle": "Add class to existing course",

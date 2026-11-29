@@ -3305,6 +3305,7 @@
       "viewMonth": "Monat",
       "viewWeek": "Woche",
       "viewYear": "Jahr",
+      "moreLessons": "+{count} weitere",
       "weekdayInitials": "M,D,M,D,F,S,S",
       "monthClasses": "{count, plural, one {# Stunde} other {# Stunden}}",
       "addClassTitle": "Stunde zu bestehendem Kurs hinzufügen",
