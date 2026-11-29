@@ -560,10 +560,15 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
             )}
             {/* "Cancel N lessons" + its confirmation: the same component as the Lessons page */}
             <BulkCancelLessonsButton
-              lessonIds={cancellableSelected.map(c => c.id)}
+              lessons={cancellableSelected.map(c => ({ id: c.id, bookings: c.current_bookings, past: c.date < today }))}
               busy={bulkCancelling}
               onBusyChange={setBulkCancelling}
-              onDone={() => { setError(null); setSelected(new Set()); loadAll() }}
+              // the lessons that failed stay selected, to try again
+              onDone={failed => {
+                setError(failed.length ? t('bulkCancelFailed', { count: failed.length }) : null)
+                setSelected(new Set(failed))
+                loadAll()
+              }}
             />
             {/* Second step after cancellation: this course's cancelled lessons
                 disappear from every calendar (same button as the Lessons page) */}

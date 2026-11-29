@@ -35,7 +35,7 @@ type Tab = 'upcoming' | 'past' | 'all'
 
 export default function SchoolLessonsPage() {
   const t = useTranslations('school.lessons')
-  // "Seleziona tutto": la stessa etichetta di Corsi → lezioni
+  // "Seleziona tutto" e l'esito dell'annullamento in blocco: gli stessi testi di Corsi → lezioni
   const tBulk = useTranslations('school.courses.detail')
   const uiLocale = useLocale()
   const [schoolLang, setSchoolLang] = useState<string | null>(null)
@@ -59,9 +59,11 @@ export default function SchoolLessonsPage() {
   // Selezione multipla → "Annulla N lezioni" (BulkCancelLessonsButton)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [bulkCancelling, setBulkCancelling] = useState(false)
+  // quante lezioni l'ultimo annullamento in blocco non è riuscito ad annullare
+  const [bulkFailed, setBulkFailed] = useState(0)
   // Come in Corsi → lezioni: cambiare scheda o filtro azzera la selezione,
   // così è spuntato solo ciò che si è scelto nella vista che si sta guardando
-  const clearingSelection = <T,>(set: (v: T) => void) => (v: T) => { set(v); setSelected(new Set()) }
+  const clearingSelection = <T,>(set: (v: T) => void) => (v: T) => { set(v); setSelected(new Set()); setBulkFailed(0) }
 
   // Finestra del feed, ampia: 1 anno indietro / 1 anno avanti. Una sola
   // definizione: la usa il caricamento e anche "Elimina le annullate", che
@@ -172,10 +174,11 @@ export default function SchoolLessonsPage() {
         <div className="flex items-start gap-2 flex-wrap">
           {/* Primo passo: annulla le lezioni selezionate nella tabella */}
           <BulkCancelLessonsButton
-            lessonIds={selectedRows.map(r => r.id)}
+            lessons={selectedRows.map(r => ({ id: r.id, bookings: r.current_bookings, past: r.date < today }))}
             busy={bulkCancelling}
             onBusyChange={setBulkCancelling}
-            onDone={() => { setSelected(new Set()); load() }}
+            // quelle non riuscite restano selezionate, per riprovare
+            onDone={failed => { setBulkFailed(failed.length); setSelected(new Set(failed)); load() }}
           />
           {/* Secondo passo dopo l'annullamento: le annullate della finestra
               caricata spariscono da tutti i calendari */}
@@ -218,12 +221,16 @@ export default function SchoolLessonsPage() {
         <MultiSelectFilter label={t('filterMode')} options={[{ value: 'inperson', label: t('modeInPerson') }, { value: 'online', label: t('modeOnline') }]} selected={modes} onChange={clearingSelection(setModes)} />
         <MultiSelectFilter label={t('filterBookings')} options={bookedList.map(n => ({ value: n, label: n }))} selected={booked} onChange={clearingSelection(setBooked)} />
         {(from || to || course.length > 0 || teacher.length > 0 || days.length > 0 || hours.length > 0 || locations.length > 0 || room.length > 0 || modes.length > 0 || booked.length > 0) && (
-          <button onClick={() => { setFrom(''); setTo(''); setCourse([]); setTeacher([]); setDays([]); setHours([]); setLocations([]); setRoom([]); setModes([]); setBooked([]); setSelected(new Set()) }}
+          <button onClick={() => { setFrom(''); setTo(''); setCourse([]); setTeacher([]); setDays([]); setHours([]); setLocations([]); setRoom([]); setModes([]); setBooked([]); setSelected(new Set()); setBulkFailed(0) }}
             className="text-xs text-gray-400 hover:text-gray-600 underline">
             {t('clearFilters')}
           </button>
         )}
       </div>
+
+      {bulkFailed > 0 && (
+        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{tBulk('bulkCancelFailed', { count: bulkFailed })}</div>
+      )}
 
       <div className="bg-white rounded-xl border border-gray-100 overflow-x-auto">
         {loading ? (
