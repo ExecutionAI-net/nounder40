@@ -88,6 +88,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
   // Lives here, not in the button: this page unmounts its whole tree on
   // every reload, and the "Cancelling…" lock must survive that
   const [bulkCancelling, setBulkCancelling] = useState(false)
+  // the lessons the last bulk cancel could not cancel
+  const [bulkFailedIds, setBulkFailedIds] = useState<string[]>([])
 
   // Filters
   // Filtri multiselezione + intervallo date
@@ -219,6 +221,17 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
       .sort((a, b) => a.date.localeCompare(b.date))
     setClasses(classRows)
     setLoading(false)
+  }
+
+  // Fresh booking counts and statuses for the bulk-cancel confirmation,
+  // without loadAll() (which swaps the whole page for the loading line)
+  async function refreshClasses() {
+    const fresh = await apiFetch<{ id: string; current_bookings: number; status: string }[]>(`/school/lessons/?course=${id}`)
+    const byId = new Map(fresh.map(l => [l.id, l]))
+    setClasses(prev => prev.flatMap(c => {
+      const f = byId.get(c.id)
+      return f ? [{ ...c, current_bookings: f.current_bookings, status: f.status }] : []
+    }))
   }
 
   async function handleAddClass() {
@@ -438,6 +451,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
   // Lessons page). A completed lesson (attendance taken) stays selectable
   // for bulk edit, but is never cancelled in bulk.
   const cancellableSelected = filteredClasses.filter(c => selected.has(c.id) && c.status === 'scheduled')
+  // still to cancel: the message goes away once they are cancelled some other way
+  const bulkFailed = classes.filter(c => bulkFailedIds.includes(c.id) && c.status === 'scheduled').length
   const allSelected = selectableClasses.length > 0 && selected.size === selectableClasses.length
   const someSelected = selected.size > 0
   const hasActiveFilters = !!(filterTeachers.length || filterRooms.length || filterStartHours.length || filterDays.length || filterModes.length || filterFrom || filterTo)
@@ -497,6 +512,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
       )}
 
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{error}</div>}
+      {bulkFailed > 0 && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{t('bulkCancelFailed', { count: bulkFailed })}</div>}
 
       {/* R2-M7: generazione ricorrente — le lezioni cadute su un giorno di
           chiusura non esistono, e la scuola deve saperlo */}
@@ -540,7 +556,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit">
             {(['upcoming', 'past', 'all'] as Filter[]).map(f => (
-              <button key={f} onClick={() => { setFilter(f); setSelected(new Set()) }}
+              <button key={f} onClick={() => { if (f !== filter) { setFilter(f); setSelected(new Set()) } }}
                 className={`px-4 py-1.5 rounded-md text-sm font-medium transition capitalize ${
                   filter === f ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
                 }`}>
@@ -560,13 +576,17 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
             )}
             {/* "Cancel N lessons" + its confirmation: the same component as the Lessons page */}
             <BulkCancelLessonsButton
-              lessons={cancellableSelected.map(c => ({ id: c.id, bookings: c.current_bookings, past: c.date < today }))}
+              lessons={cancellableSelected.map(c => ({ id: c.id, bookings: c.current_bookings, date: c.date, start_time: c.start_time }))}
               busy={bulkCancelling}
               onBusyChange={setBulkCancelling}
-              // the lessons that failed stay selected, to try again
-              onDone={failed => {
-                setError(failed.length ? t('bulkCancelFailed', { count: failed.length }) : null)
-                setSelected(new Set(failed))
+              onBeforeConfirm={refreshClasses}
+              // The cancelled ones leave the selection as it is NOW (a filter
+              // changed during the run has already cleared it); the failed
+              // ones stay selected, to try again
+              onDone={({ cancelled, failed }) => {
+                setError(null)
+                setBulkFailedIds(failed)
+                setSelected(prev => new Set([...prev].filter(x => !cancelled.includes(x))))
                 loadAll()
               }}
             />
@@ -812,7 +832,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
                 {/* past lessons too: one never held (no attendance taken, still
                     "scheduled") is cancelled and then deleted like a future one;
                     a held lesson is "completed" and stays */}
-                {cls.status === 'scheduled' && (
+                {cls.status === 'scheduled' && !bulkCancelling && (
                   <CancelLessonButton lessonId={cls.id} bookings={cls.current_bookings} past={cls.date < today} onDone={loadAll} onError={err => setError(errMsg(err, tList('errorGeneric')))} />
                 )}
                 {cls.status === 'cancelled' && (

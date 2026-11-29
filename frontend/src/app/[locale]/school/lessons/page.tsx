@@ -59,11 +59,11 @@ export default function SchoolLessonsPage() {
   // Selezione multipla → "Annulla N lezioni" (BulkCancelLessonsButton)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [bulkCancelling, setBulkCancelling] = useState(false)
-  // quante lezioni l'ultimo annullamento in blocco non è riuscito ad annullare
-  const [bulkFailed, setBulkFailed] = useState(0)
+  // le lezioni che l'ultimo annullamento in blocco non è riuscito ad annullare
+  const [bulkFailedIds, setBulkFailedIds] = useState<string[]>([])
   // Come in Corsi → lezioni: cambiare scheda o filtro azzera la selezione,
   // così è spuntato solo ciò che si è scelto nella vista che si sta guardando
-  const clearingSelection = <T,>(set: (v: T) => void) => (v: T) => { set(v); setSelected(new Set()); setBulkFailed(0) }
+  const clearingSelection = <T,>(set: (v: T) => void) => (v: T) => { set(v); setSelected(new Set()); setBulkFailedIds([]) }
 
   // Finestra del feed, ampia: 1 anno indietro / 1 anno avanti. Una sola
   // definizione: la usa il caricamento e anche "Elimina le annullate", che
@@ -144,6 +144,8 @@ export default function SchoolLessonsPage() {
   const selectable = useMemo(() => filtered.filter(canBulkCancel), [filtered, canBulkCancel])
   const selectedRows = useMemo(() => selectable.filter(r => selected.has(r.id)), [selectable, selected])
   const allSelected = selectable.length > 0 && selectedRows.length === selectable.length
+  // ancora da annullare: il messaggio sparisce quando vengono annullate in altro modo
+  const bulkFailed = useMemo(() => rows.filter(r => bulkFailedIds.includes(r.id) && r.status === 'scheduled').length, [rows, bulkFailedIds])
 
   function toggleSelect(id: string) {
     setSelected(prev => {
@@ -174,11 +176,18 @@ export default function SchoolLessonsPage() {
         <div className="flex items-start gap-2 flex-wrap">
           {/* Primo passo: annulla le lezioni selezionate nella tabella */}
           <BulkCancelLessonsButton
-            lessons={selectedRows.map(r => ({ id: r.id, bookings: r.current_bookings, past: r.date < today }))}
+            lessons={selectedRows.map(r => ({ id: r.id, bookings: r.current_bookings, date: r.date, start_time: r.start_time }))}
             busy={bulkCancelling}
             onBusyChange={setBulkCancelling}
-            // quelle non riuscite restano selezionate, per riprovare
-            onDone={failed => { setBulkFailed(failed.length); setSelected(new Set(failed)); load() }}
+            // numeri freschi per la conferma: una lezione che nel frattempo ha
+            // avuto iscritte esce anche dal filtro "0 iscritte", quindi dalla selezione
+            onBeforeConfirm={load}
+            // le annullate escono dalla selezione, quelle non riuscite restano per riprovare
+            onDone={({ cancelled, failed }) => {
+              setBulkFailedIds(failed)
+              setSelected(prev => new Set([...prev].filter(x => !cancelled.includes(x))))
+              load()
+            }}
           />
           {/* Secondo passo dopo l'annullamento: le annullate della finestra
               caricata spariscono da tutti i calendari */}
@@ -194,7 +203,7 @@ export default function SchoolLessonsPage() {
       {/* Tabs */}
       <div className="inline-flex bg-gray-100 rounded-xl p-1 mb-4">
         {(['upcoming', 'past', 'all'] as Tab[]).map(k => (
-          <button key={k} onClick={() => clearingSelection(setTab)(k)}
+          <button key={k} onClick={() => { if (k !== tab) clearingSelection(setTab)(k) }}
             className={`px-4 py-1.5 rounded-lg text-sm font-medium transition ${tab === k ? 'bg-white shadow text-gray-900' : 'text-gray-500'}`}>
             {t(`tab_${k}`)}
           </button>
@@ -221,7 +230,7 @@ export default function SchoolLessonsPage() {
         <MultiSelectFilter label={t('filterMode')} options={[{ value: 'inperson', label: t('modeInPerson') }, { value: 'online', label: t('modeOnline') }]} selected={modes} onChange={clearingSelection(setModes)} />
         <MultiSelectFilter label={t('filterBookings')} options={bookedList.map(n => ({ value: n, label: n }))} selected={booked} onChange={clearingSelection(setBooked)} />
         {(from || to || course.length > 0 || teacher.length > 0 || days.length > 0 || hours.length > 0 || locations.length > 0 || room.length > 0 || modes.length > 0 || booked.length > 0) && (
-          <button onClick={() => { setFrom(''); setTo(''); setCourse([]); setTeacher([]); setDays([]); setHours([]); setLocations([]); setRoom([]); setModes([]); setBooked([]); setSelected(new Set()); setBulkFailed(0) }}
+          <button onClick={() => { setFrom(''); setTo(''); setCourse([]); setTeacher([]); setDays([]); setHours([]); setLocations([]); setRoom([]); setModes([]); setBooked([]); setSelected(new Set()); setBulkFailedIds([]) }}
             className="text-xs text-gray-400 hover:text-gray-600 underline">
             {t('clearFilters')}
           </button>
@@ -321,7 +330,7 @@ export default function SchoolLessonsPage() {
                           presenza registrata, stato ancora "programmata") si
                           annulla e poi si elimina come una futura; quelle
                           svolte sono "completed" e restano (vedi canCancel) */}
-                      {canCancel(r) && (
+                      {canCancel(r) && !bulkCancelling && (
                         <CancelLessonButton lessonId={r.id} bookings={r.current_bookings} past={r.date < today} onDone={load} className="px-2.5 py-1" />
                       )}
                       {r.status === 'cancelled' && (
