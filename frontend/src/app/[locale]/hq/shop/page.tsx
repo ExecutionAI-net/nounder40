@@ -2152,6 +2152,7 @@ function StudentPicker({ students, loading = false, failed = false, onRetry, val
       if (value) setQuery(selectedName)
     }, 150)
   }
+  const menuOpen = listOpen && (!value || query !== selectedName)
   return (
     <div>
       <label className={labelCls}>{t('saleStudentLabel')}</label>
@@ -2167,7 +2168,10 @@ function StudentPicker({ students, loading = false, failed = false, onRetry, val
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
-              if (filtered[0]) select(filtered[0])
+              // Invio sceglie la prima solo tra i risultati di ciò che si è
+              // scritto: a campo vuoto resta vuoto, e sul nome già scelto
+              // (menu chiuso) non lo cambia con un'omonima
+              if (menuOpen && q && filtered[0]) select(filtered[0])
             }
             if (e.key === 'Escape') setListOpen(false)
           }}
@@ -2177,13 +2181,16 @@ function StudentPicker({ students, loading = false, failed = false, onRetry, val
         {(value || query) && (
           <button
             type="button"
+            // il campo non perde il fuoco: uscendo, `leave` rimetterebbe il
+            // nome dell'allieva appena tolta (legge il valore di prima)
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => { onChange(''); setQuery(''); setListOpen(false) }}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-300 hover:text-gray-500 text-lg leading-none"
           >
             ×
           </button>
         )}
-        {listOpen && (!value || query !== selectedName) && (
+        {menuOpen && (
           <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
             {failed && (
               // sempre in vista quando la lettura è fallita: le righe sotto,
