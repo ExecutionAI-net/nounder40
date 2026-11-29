@@ -184,6 +184,8 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
   const [lessonsRange, setLessonsRange] = useState(initialRange)
   const [closures, setClosures] = useState<Closure[]>(initialClosures)
   const [loading, setLoading] = useState(false)
+  // L'ultima lettura delle lezioni non è riuscita
+  const [loadFailed, setLoadFailed] = useState(false)
   const [selected, setSelected] = useState<Lesson | null>(null)
   const isFirstRender = useRef(true)
 
@@ -265,6 +267,7 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
       setLessons(data)
       setLessonsRange({ from, to })
     }
+    setLoadFailed(!data)
     setLoading(false)
   }, [from, to])
 
@@ -341,6 +344,9 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
   }
 
   const today = toISODate(new Date())
+  // Le lezioni in memoria sono di un altro periodo e quelle di questo non sono
+  // arrivate: il giorno non può dire "nessuna lezione"
+  const periodMissing = loadFailed && (lessonsRange.from !== from || lessonsRange.to !== to)
 
   return (
     <div>
@@ -501,6 +507,14 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
         </div>
       )}
 
+      {loadFailed && (
+        // una lettura fallita non è un periodo senza lezioni: lo dice, con il modo di riprovare
+        <div className="mb-4 p-3 bg-red-50 text-red-600 text-sm rounded-lg">
+          {t('lessonsLoadFailed')}{' '}
+          <button type="button" onClick={fetchLessons} className="font-medium underline hover:text-red-700">{t('retry')}</button>
+        </div>
+      )}
+
       <div className="flex gap-4">
         <div className="flex-1 min-w-0">
           {/* DAY VIEW */}
@@ -525,9 +539,11 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
                   {loading ? (
                     <p className="text-xs text-gray-300">{t('loading')}</p>
                   ) : lessonsForDay(dateStr).length === 0 ? (
-                    <p className="text-sm text-gray-400 text-center mt-8">
-                      {closure ? t('schoolClosed', { note: closure.notes ?? t('closed') }) : t('noClasses')}
-                    </p>
+                    periodMissing ? null : (
+                      <p className="text-sm text-gray-400 text-center mt-8">
+                        {closure ? t('schoolClosed', { note: closure.notes ?? t('closed') }) : t('noClasses')}
+                      </p>
+                    )
                   ) : (
                     <div className="space-y-2">
                       {/* Stessa ora: prima il corso che la scuola ha messo prima nella

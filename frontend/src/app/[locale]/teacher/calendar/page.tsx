@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import Link from 'next/link'
 import { useTranslations, useLocale } from 'next-intl'
 import { apiFetch } from '@/lib/api/client'
@@ -126,6 +126,10 @@ export default function TeacherCalendarPage() {
   const [lessons, setLessons] = useState<Lesson[]>([])
   const [studentIndex, setStudentIndex] = useState<StudentIndexRow[]>([])
   const [loading, setLoading] = useState(true)
+  // The last read of the lessons failed, and the query the lessons in memory
+  // answer (null until the first one arrives)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [lessonsQuery, setLessonsQuery] = useState<string | null>(null)
   const [selected, setSelected] = useState<Lesson | null>(null)
   // The same filters as the school calendar (Carlo, 2026-09-22): locations,
   // rooms, teachers, format, students. Options come from the lessons she
@@ -160,18 +164,30 @@ export default function TeacherCalendarPage() {
 
   const { from, to } = getRangeForMode(anchor, mode)
 
+  const query = `?from=${from}&to=${to}${scopeParam(scope)}${schoolParam(schoolId)}`
+  // The query on screen, for answers that arrive late: the one for a period
+  // (or scope) left in the meantime does not replace the lessons of this one
+  const shownQuery = useRef(query)
+  useEffect(() => { shownQuery.current = query }, [query])
+
   const fetchLessons = useCallback(async () => {
     setLoading(true)
-    const query = `?from=${from}&to=${to}${scopeParam(scope)}${schoolParam(schoolId)}`
     const [rows, index] = await Promise.all([
-      apiFetch<Lesson[]>(`/teacher/lessons/${query}`).catch((): Lesson[] => []),
+      // a failed read keeps the lessons already on screen and says so: it
+      // used to come back as an empty list, and the lessons vanished
+      apiFetch<Lesson[]>(`/teacher/lessons/${query}`).catch(() => null),
       // the students filter is lookup data: the calendar renders without it
       apiFetch<StudentIndexRow[]>(`/teacher/lessons-students/${query}`).catch((): StudentIndexRow[] => []),
     ])
-    setLessons(rows)
-    setStudentIndex(Array.isArray(index) ? index : [])
+    if (shownQuery.current !== query) return
+    if (Array.isArray(rows)) {
+      setLessons(rows)
+      setStudentIndex(Array.isArray(index) ? index : [])
+      setLessonsQuery(query)
+    }
+    setLoadFailed(!Array.isArray(rows))
     setLoading(false)
-  }, [from, to, scope, schoolId])
+  }, [query])
 
   // Aspetta di sapere se ha il permesso: altrimenti si caricherebbe due volte
   useEffect(() => { if (scopeLoaded) fetchLessons() }, [fetchLessons, scopeLoaded])
@@ -222,6 +238,9 @@ export default function TeacherCalendarPage() {
   }
 
   const today = toISODate(new Date())
+  // The lessons in memory answer another query and this one's never came:
+  // the day cannot claim there are no lessons
+  const periodMissing = loadFailed && lessonsQuery !== query
 
   return (
     <div>
@@ -312,6 +331,13 @@ export default function TeacherCalendarPage() {
 
       <div className="flex gap-4">
         <div className="flex-1 min-w-0">
+          {loadFailed && (
+            // a failed read is not a period without lessons: say so, with a way to try again
+            <div className="mb-4 p-3 bg-red-50 text-red-600 text-sm rounded-lg">
+              {t('lessonsLoadFailed')}{' '}
+              <button type="button" onClick={fetchLessons} className="font-medium underline hover:text-red-700">{t('retry')}</button>
+            </div>
+          )}
           {/* DAY VIEW */}
           {mode === 'day' && (
             <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
@@ -324,7 +350,7 @@ export default function TeacherCalendarPage() {
                 {loading ? (
                   <p className="text-xs text-gray-300">{t('loading')}</p>
                 ) : lessonsForDay(toISODate(anchor)).length === 0 ? (
-                  <p className="text-sm text-gray-400 text-center mt-8">{t('emptyStateMonth')}</p>
+                  periodMissing ? null : <p className="text-sm text-gray-400 text-center mt-8">{t('emptyStateMonth')}</p>
                 ) : (
                   <div className="space-y-2">
                     {/* Array.prototype.sort è stabile: a parità di ora resta l'ordine
