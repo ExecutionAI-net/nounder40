@@ -25,6 +25,7 @@ import ExportButtons from '@/components/ui/ExportButtons'
 import { labelExportTotals, orderColumns, totalsLabelSlot, useResizableColumns, useStoredKeyList } from '@/lib/use-table-columns'
 import { exportCSV } from '@/lib/export-csv'
 import { exportTablePDF } from '@/lib/export'
+import { stripAccents } from '@/lib/slug'
 
 function errMsg(err: unknown, fallback: string): string {
   if (err instanceof ApiError && typeof err.body === 'object' && err.body) {
@@ -295,6 +296,7 @@ function HQShopInner() {
   const [saleSubmitting, setSaleSubmitting] = useState(false)
   const [saleError, setSaleError] = useState<string | null>(null)
   const [students, setStudents] = useState<StudentOption[] | null>(null)
+  const [studentsFailed, setStudentsFailed] = useState(false)
   // Modifica di una riga del registro (Carlo, 2026-11-01: "posso essermi
   // confuso su qualche dato"): solo le vendite in sede, quelle online sono
   // il record di Stripe
@@ -626,10 +628,16 @@ function HQShopInner() {
     await loadStudents()
   }
 
+  // Riletto a ogni apertura, così un'allieva registrata nel frattempo si trova
+  // senza ricaricare la pagina. Se la lettura fallisce resta l'elenco di prima
+  // e il menu lo dice: un elenco vuoto risponderebbe "nessuna trovata" a tutte
   async function loadStudents() {
-    if (students !== null) return
-    const data = await apiFetch<StudentOption[]>('/hq/students/').catch(() => [])
-    setStudents(data)
+    setStudentsFailed(false)
+    try {
+      setStudents(await apiFetch<StudentOption[]>('/hq/students/'))
+    } catch {
+      setStudentsFailed(true)
+    }
   }
 
   // I codici del backend hanno un testo tradotto, il resto il messaggio generico
@@ -1666,7 +1674,7 @@ function HQShopInner() {
                 </div>
 
                 {/* Allieva: autocomplete — digita e scegli dai risultati */}
-                <StudentPicker students={students} value={saleStudentId} onChange={setSaleStudentId} />
+                <StudentPicker students={students} failed={studentsFailed} onRetry={loadStudents} value={saleStudentId} onChange={setSaleStudentId} />
                 {(students ?? []).find(x => x.id === saleStudentId)?.schools?.name && (
                   <SchoolCommissionToggle checked={saleSchoolCommission} onChange={setSaleSchoolCommission} />
                 )}
@@ -1901,6 +1909,8 @@ function HQShopInner() {
 
                   <StudentPicker
                     students={students}
+                    failed={studentsFailed}
+                    onRetry={loadStudents}
                     value={editForm.student_id}
                     initialQuery={editSale.students?.name ?? ''}
                     onChange={(id) => patchEdit({ student_id: id })}
@@ -2075,9 +2085,20 @@ function HQShopInner() {
 // Allieva: autocomplete — digita e scegli dai risultati. Lo stesso campo
 // nella vendita manuale e nella modifica di una riga (Carlo, 2026-11-01).
 // `value` è l'id scelto ('' = nessuna); `initialQuery` il nome da mostrare
-// quando si apre con un'allieva già scelta.
-function StudentPicker({ students, value, onChange, initialQuery = '' }: {
+// quando si apre con un'allieva già scelta. `failed` = l'ultima lettura
+// dell'elenco non è riuscita; `onRetry` la ripete.
+// Il menu elenca fino a PICKER_ROWS allieve e ne fa vedere PICKER_VISIBLE alla
+// volta (max-h-48, poi scorre): quando ce ne sono di più una riga fissa in
+// fondo dice quante sono, così chi non compare non sembra mancare dal Negozio.
+const PICKER_ROWS = 50
+const PICKER_VISIBLE = 5
+// Senza accenti né maiuscole, come i filtri: "velazco" trova "Velázco"
+const fold = (s: string) => stripAccents(s).toLowerCase()
+
+function StudentPicker({ students, failed = false, onRetry, value, onChange, initialQuery = '' }: {
   students: StudentOption[] | null
+  failed?: boolean
+  onRetry?: () => void
   value: string
   onChange: (id: string) => void
   initialQuery?: string
@@ -2085,11 +2106,8 @@ function StudentPicker({ students, value, onChange, initialQuery = '' }: {
   const t = useTranslations('hq.shop')
   const [query, setQuery] = useState(initialQuery)
   const [listOpen, setListOpen] = useState(false)
-  const filtered = (students ?? []).filter(s => {
-    const q = query.trim().toLowerCase()
-    if (!q) return true
-    return (s.name ?? '').toLowerCase().includes(q) || (s.email ?? '').toLowerCase().includes(q)
-  })
+  const q = fold(query.trim())
+  const filtered = (students ?? []).filter(s => !q || fold(s.name ?? '').includes(q) || fold(s.email ?? '').includes(q))
   function select(s: StudentOption) {
     onChange(s.id)
     setQuery(s.name)
@@ -2139,12 +2157,24 @@ function StudentPicker({ students, value, onChange, initialQuery = '' }: {
         )}
         {listOpen && (!value || query !== selectedName) && (
           <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
-            {students === null ? (
+            {failed && filtered.length === 0 ? (
+              // elenco non letto (o non aggiornato): non è "nessuna trovata"
+              <p className="px-3 py-2 text-xs text-red-600">
+                {t('saleStudentsLoadFailed')}{' '}
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); onRetry?.() }}
+                  className="font-medium underline hover:text-red-700"
+                >
+                  {t('saleStudentsRetry')}
+                </button>
+              </p>
+            ) : students === null ? (
               <p className="px-3 py-2 text-xs text-gray-400">{t('loading')}</p>
             ) : filtered.length === 0 ? (
               <p className="px-3 py-2 text-xs text-gray-400">{t('saleNoResults')}</p>
             ) : (
-              filtered.slice(0, 8).map(s => (
+              filtered.slice(0, PICKER_ROWS).map(s => (
                 <button
                   type="button"
                   key={s.id}
@@ -2167,6 +2197,14 @@ function StudentPicker({ students, value, onChange, initialQuery = '' }: {
                   </span>
                 </button>
               ))
+            )}
+            {filtered.length > PICKER_VISIBLE && (
+              // resta in vista mentre l'elenco scorre
+              <p className="sticky bottom-0 px-3 py-1.5 text-[11px] text-gray-400 bg-white border-t border-gray-100">
+                {filtered.length > PICKER_ROWS
+                  ? t('saleMoreResults', { count: filtered.length, shown: PICKER_ROWS })
+                  : t('saleResultsCount', { count: filtered.length })}
+              </p>
             )}
           </div>
         )}
