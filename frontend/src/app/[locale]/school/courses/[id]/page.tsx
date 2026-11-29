@@ -85,6 +85,9 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
 
   // Bulk selection
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  // Lives here, not in the button: this page unmounts its whole tree on
+  // every reload, and the "Cancelling…" lock must survive that
+  const [bulkCancelling, setBulkCancelling] = useState(false)
 
   // Filters
   // Filtri multiselezione + intervallo date
@@ -558,6 +561,8 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
             {/* "Cancel N lessons" + its confirmation: the same component as the Lessons page */}
             <BulkCancelLessonsButton
               lessonIds={cancellableSelected.map(c => c.id)}
+              busy={bulkCancelling}
+              onBusyChange={setBulkCancelling}
               onDone={() => { setError(null); setSelected(new Set()); loadAll() }}
             />
             {/* Second step after cancellation: this course's cancelled lessons

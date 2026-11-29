@@ -58,6 +58,7 @@ export default function SchoolLessonsPage() {
 
   // Selezione multipla → "Annulla N lezioni" (BulkCancelLessonsButton)
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [bulkCancelling, setBulkCancelling] = useState(false)
   // Come in Corsi → lezioni: cambiare scheda o filtro azzera la selezione,
   // così è spuntato solo ciò che si è scelto nella vista che si sta guardando
   const clearingSelection = <T,>(set: (v: T) => void) => (v: T) => { set(v); setSelected(new Set()) }
@@ -91,8 +92,10 @@ export default function SchoolLessonsPage() {
   const rooms = useMemo(() => [...new Set(rows.map(r => r.school_rooms?.name).filter(Boolean))] as string[], [rows])
   const locationList = useMemo(() => [...new Set(rows.map(r => r.school_rooms?.school_locations?.name).filter(Boolean))] as string[], [rows])
   const hourList = useMemo(() => [...new Set(rows.map(r => r.start_time?.slice(0, 5)).filter(Boolean))].sort() as string[], [rows])
-  // i numeri di iscritte presenti (0, 1, 2…), in ordine numerico
-  const bookedList = useMemo(() => [...new Set(rows.map(r => r.current_bookings))].sort((a, b) => a - b).map(String), [rows])
+  // i numeri di iscritte presenti (0, 1, 2…), in ordine numerico. Un valore
+  // selezionato resta in elenco anche quando nessuna lezione lo ha più (dopo
+  // un annullamento le iscritte scendono a 0): altrimenti non si potrebbe togliere
+  const bookedList = useMemo(() => [...new Set([...rows.map(r => r.current_bookings), ...booked.map(Number)])].sort((a, b) => a - b).map(String), [rows, booked])
 
   // giorni della settimana presenti, con etichetta localizzata via Intl (nessuna traduzione necessaria)
   const WEEKDAY_KEYS = useMemo(() => ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'], [])
@@ -130,9 +133,13 @@ export default function SchoolLessonsPage() {
   // evento speciale passato: lì DELETE annulla l'intero evento (biglietti
   // non rimborsati, email a tutte)
   const canCancel = useCallback((r: Row) => r.status === 'scheduled' && (r.date >= today || !r.courses?.is_special_event), [today])
+  // In blocco mai un evento speciale: lì DELETE ritira l'intero evento (corso
+  // disattivato, biglietti non rimborsati) e la conferma in blocco parla solo
+  // di rimborsi. Un evento si annulla dal suo bottone di riga o da Eventi speciali.
+  const canBulkCancel = useCallback((r: Row) => canCancel(r) && !r.courses?.is_special_event, [canCancel])
   // Contano solo le righe mostrate e ancora annullabili (una riga selezionata
   // e poi annullata dal suo bottone esce dal conto)
-  const selectable = useMemo(() => filtered.filter(canCancel), [filtered, canCancel])
+  const selectable = useMemo(() => filtered.filter(canBulkCancel), [filtered, canBulkCancel])
   const selectedRows = useMemo(() => selectable.filter(r => selected.has(r.id)), [selectable, selected])
   const allSelected = selectable.length > 0 && selectedRows.length === selectable.length
 
@@ -164,7 +171,12 @@ export default function SchoolLessonsPage() {
         </div>
         <div className="flex items-start gap-2 flex-wrap">
           {/* Primo passo: annulla le lezioni selezionate nella tabella */}
-          <BulkCancelLessonsButton lessonIds={selectedRows.map(r => r.id)} onDone={() => { setSelected(new Set()); load() }} />
+          <BulkCancelLessonsButton
+            lessonIds={selectedRows.map(r => r.id)}
+            busy={bulkCancelling}
+            onBusyChange={setBulkCancelling}
+            onDone={() => { setSelected(new Set()); load() }}
+          />
           {/* Secondo passo dopo l'annullamento: le annullate della finestra
               caricata spariscono da tutti i calendari */}
           <PurgeCancelledButton
@@ -241,14 +253,14 @@ export default function SchoolLessonsPage() {
             </thead>
             <tbody className="divide-y divide-gray-50">
               {filtered.map(r => (
-                <tr key={r.id} className={`transition ${canCancel(r) && selected.has(r.id) ? 'bg-[#6B1F3A]/5' : 'hover:bg-gray-50'}`}>
-                  {/* solo le annullabili si selezionano (stessa regola del bottone di riga) */}
+                <tr key={r.id} className={`transition ${canBulkCancel(r) && selected.has(r.id) ? 'bg-[#6B1F3A]/5' : 'hover:bg-gray-50'}`}>
+                  {/* si selezionano solo le annullabili (stessa regola del bottone di riga), eventi speciali esclusi */}
                   <td className="pl-4 py-3 w-8">
                     <input
                       type="checkbox"
-                      checked={canCancel(r) && selected.has(r.id)}
+                      checked={canBulkCancel(r) && selected.has(r.id)}
                       onChange={() => toggleSelect(r.id)}
-                      disabled={!canCancel(r)}
+                      disabled={!canBulkCancel(r)}
                       className="block w-4 h-4 rounded border-gray-300 accent-brand cursor-pointer disabled:opacity-30 disabled:cursor-default"
                     />
                   </td>
