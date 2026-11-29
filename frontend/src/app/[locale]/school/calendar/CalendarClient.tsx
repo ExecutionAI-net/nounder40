@@ -249,13 +249,22 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
   }
 
   const { from, to } = getRangeForMode(anchor, mode)
+  // Il periodo a schermo, per le risposte che arrivano in ritardo: quella di
+  // un periodo lasciato nel frattempo non sostituisce le lezioni di questo
+  const shownRange = useRef({ from, to })
+  useEffect(() => { shownRange.current = { from, to } }, [from, to])
 
   const fetchLessons = useCallback(async () => {
     setLoading(true)
+    let data: Lesson[] | null = null
     try {
-      setLessons(await apiFetch<Lesson[]>(`/school/lessons-feed/?from=${from}&to=${to}`))
-      setLessonsRange({ from, to })
+      data = await apiFetch<Lesson[]>(`/school/lessons-feed/?from=${from}&to=${to}`)
     } catch { /* keep previous lessons on error */ }
+    if (shownRange.current.from !== from || shownRange.current.to !== to) return
+    if (data) {
+      setLessons(data)
+      setLessonsRange({ from, to })
+    }
     setLoading(false)
   }, [from, to])
 
@@ -267,10 +276,12 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false
-      return
+      // le prime lezioni le passa la pagina: la lettura si salta solo se sono
+      // proprio quelle del periodo a schermo
+      if (initialRange.from === from && initialRange.to === to) return
     }
     fetchLessons()
-  }, [fetchLessons])
+  }, [fetchLessons, initialRange, from, to])
 
   useEffect(() => {
     fetchClosures()
@@ -406,15 +417,16 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
         {/* Secondo passo dopo l'annullamento: le annullate dell'intervallo
             mostrato spariscono da tutti i calendari. Solo quando le lezioni in
             memoria sono di quell'intervallo: altrimenti il numero sul bottone
-            (e nella conferma) sarebbe di un periodo e l'eliminazione di un altro */}
-        {lessonsRange.from === from && lessonsRange.to === to && (
+            (e nella conferma) sarebbe di un periodo e l'eliminazione di un altro.
+            Nascosto, non tolto: tiene il posto e i filtri accanto non saltano */}
+        <span className={`contents ${lessonsRange.from === from && lessonsRange.to === to ? '' : 'invisible'}`}>
           <PurgeCancelledButton
             from={from}
             to={to}
             count={lessons.filter(l => l.status === 'cancelled').length}
             onDone={() => { setSelected(null); fetchLessons() }}
           />
-        )}
+        </span>
 
         <MultiSelectFilter
           label={t('allClients')}
@@ -631,35 +643,33 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
                       }`}>
                         {d.getDate()}
                       </p>
-                      {loading && i === 0 ? null : (
-                        <div className="space-y-0.5">
-                          {closure && (
-                            <div className="w-full text-left rounded px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-700 font-medium truncate border border-amber-200">
-                              🔒 {closure.notes ?? t('closureDay')}
-                            </div>
-                          )}
-                          {dayLessons.slice(0, closure ? 2 : 3).map((l) => (
-                            <button
-                              key={l.id}
-                              onClick={() => setSelected(l)}
-                              className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
-                              style={chipStyle(l)}
-                            >
-                              {l.start_time.slice(0, 5)} {l.courses?.name ?? l.lesson_types?.name_en}
-                            </button>
-                          ))}
-                          {dayLessons.length > (closure ? 2 : 3) && (
-                            // le altre lezioni del giorno: apre la vista Giorno
-                            <button
-                              type="button"
-                              onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
-                              className="w-full text-left text-xs font-medium text-[#6B1F3A] pl-1 py-0.5 rounded hover:bg-[#6B1F3A]/5 hover:underline transition"
-                            >
-                              {t('moreLessons', { count: dayLessons.length - (closure ? 2 : 3) })}
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <div className="space-y-0.5">
+                        {closure && (
+                          <div className="w-full text-left rounded px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-700 font-medium truncate border border-amber-200">
+                            🔒 {closure.notes ?? t('closureDay')}
+                          </div>
+                        )}
+                        {dayLessons.slice(0, closure ? 2 : 3).map((l) => (
+                          <button
+                            key={l.id}
+                            onClick={() => setSelected(l)}
+                            className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
+                            style={chipStyle(l)}
+                          >
+                            {l.start_time.slice(0, 5)} {l.courses?.name ?? l.lesson_types?.name_en}
+                          </button>
+                        ))}
+                        {dayLessons.length > (closure ? 2 : 3) && (
+                          // le altre lezioni del giorno: apre la vista Giorno
+                          <button
+                            type="button"
+                            onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
+                            className="w-full text-left text-xs font-medium text-[#6B1F3A] pl-1 py-0.5 rounded hover:bg-[#6B1F3A]/5 hover:underline transition"
+                          >
+                            {t('moreLessons', { count: dayLessons.length - (closure ? 2 : 3) })}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}

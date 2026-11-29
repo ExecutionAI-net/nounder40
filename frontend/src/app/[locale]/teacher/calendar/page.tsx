@@ -430,30 +430,28 @@ export default function TeacherCalendarPage() {
                       }`}>
                         {d.getDate()}
                       </p>
-                      {loading && i === 0 ? null : (
-                        <div className="space-y-0.5">
-                          {dayLessons.slice(0, 3).map((l) => (
-                            <button
-                              key={l.id}
-                              onClick={() => setSelected(l)}
-                              className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
-                              style={{ backgroundColor: l.color || '#374151', color: '#fff' }}
-                            >
-                              {l.start_time.slice(0, 5)} {l.has_internal_notes ? "📝 " : ""}{l.lesson_type_name}
-                            </button>
-                          ))}
-                          {dayLessons.length > 3 && (
-                            // the rest of the day's lessons: opens the Day view
-                            <button
-                              type="button"
-                              onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
-                              className="w-full text-left text-xs font-medium text-gray-700 pl-1 py-0.5 rounded hover:bg-gray-800/5 hover:underline transition"
-                            >
-                              {t('moreLessons', { count: dayLessons.length - 3 })}
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      <div className="space-y-0.5">
+                        {dayLessons.slice(0, 3).map((l) => (
+                          <button
+                            key={l.id}
+                            onClick={() => setSelected(l)}
+                            className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
+                            style={{ backgroundColor: l.color || '#374151', color: '#fff' }}
+                          >
+                            {l.start_time.slice(0, 5)} {l.has_internal_notes ? "📝 " : ""}{l.lesson_type_name}
+                          </button>
+                        ))}
+                        {dayLessons.length > 3 && (
+                          // the rest of the day's lessons: opens the Day view
+                          <button
+                            type="button"
+                            onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
+                            className="w-full text-left text-xs font-medium text-gray-700 pl-1 py-0.5 rounded hover:bg-gray-800/5 hover:underline transition"
+                          >
+                            {t('moreLessons', { count: dayLessons.length - 3 })}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}
