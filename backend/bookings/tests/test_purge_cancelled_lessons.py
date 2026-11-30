@@ -197,3 +197,52 @@ def test_bulk_purge_with_course_id_leaves_other_courses_alone():
     assert resp.json() == {"deleted": 2}
     assert not Lesson.objects.filter(pk__in=[past.pk, future.pk]).exists()
     assert Lesson.objects.filter(pk=other_course_cancelled.pk).exists()
+
+
+def test_the_count_is_exactly_what_the_bulk_purge_deletes():
+    """The number on the button (Carlo, 2026-11-29). The pages counted every
+    cancelled lesson they had listed, the ones the purge keeps included, so
+    the button could say 3, ask to confirm 3 and delete 1. GET on the same
+    URL counts with the purge's own rule, and the POST deletes that many."""
+    school, other = _school("Mine"), _school("Other")
+    client = _owner_client(school)
+    url, may = "/api/school/classes/purge-cancelled/", {"from": "2027-05-01", "to": "2027-05-31"}
+    plain = _lesson(school, date(2027, 5, 10), status="cancelled")
+    student, _sp = _student_with_credits(school)
+    # two cancelled lessons the purge keeps: a confirmed seat, a register already taken
+    still_booked = _lesson(school, date(2027, 5, 13))
+    book_lesson(student, still_booked, now=NOW)
+    with_register = _lesson(school, date(2027, 5, 14))
+    booking = book_lesson(student, with_register, now=NOW)
+    Booking.objects.filter(pk=booking.pk).update(status=Booking.Status.NO_SHOW)
+    Attendance.objects.create(lesson=with_register, student=student, status="no_show")
+    Lesson.objects.filter(pk__in=[still_booked.pk, with_register.pk]).update(status="cancelled")
+    # and three that are not the purge's business at all
+    _lesson(school, date(2027, 5, 11))                       # scheduled
+    _lesson(school, date(2027, 6, 1), status="cancelled")    # out of the range
+    _lesson(other, date(2027, 5, 10), status="cancelled")    # another school
+
+    count = client.get(url, may)
+
+    assert count.status_code == 200, count.content
+    assert count.json() == {"deletable": 1}
+    assert Lesson.objects.filter(pk=plain.pk).exists()  # counting deletes nothing
+    assert client.post(url, may, format="json").json() == {"deleted": 1}
+    assert client.get(url, may).json() == {"deletable": 0}
+    assert Lesson.objects.filter(pk__in=[still_booked.pk, with_register.pk]).count() == 2
+
+
+def test_the_count_follows_the_course_and_needs_a_range():
+    school = _school()
+    client = _owner_client(school)
+    url = "/api/school/classes/purge-cancelled/"
+    mine = _lesson(school, date(2027, 1, 10), status="cancelled")
+    second = _lesson(school, date(2027, 12, 20), status="cancelled")
+    Lesson.objects.filter(pk=second.pk).update(course=mine.course)
+    _lesson(school, date(2027, 6, 1), status="cancelled")    # another course
+
+    year = {"from": "2027-01-01", "to": "2027-12-31"}
+    assert client.get(url, year).json() == {"deletable": 3}
+    assert client.get(url, {**year, "course_id": str(mine.course_id)}).json() == {"deletable": 2}
+    assert client.get(url, {"from": "2027-01-01"}).status_code == 400
+    assert Lesson.objects.filter(school=school).count() == 3

@@ -6,7 +6,7 @@ import { apiFetch } from '@/lib/api/client'
 import { exportCSV } from '@/lib/export-csv'
 import MultiFilterSelect from '@/components/ui/MultiFilterSelect'
 import { formatMoney } from '@/lib/format-money'
-import { formatDate } from '@/lib/format-date'
+import { formatDate, toISODate } from '@/lib/format-date'
 
 type Tab = 'schools' | 'teachers' | 'students'
 
@@ -49,8 +49,10 @@ export default function HQReportsPage() {
   const uiLocale = useLocale()
   const now = new Date()
   const [tab, setTab] = useState<Tab>('schools')
-  const [from, setFrom] = useState(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10))
-  const [to, setTo] = useState(now.toISOString().slice(0, 10))
+  // Local days (toISODate): through toISOString the first of the month, at
+  // local midnight, came out as the last day of the month before east of UTC
+  const [from, setFrom] = useState(toISODate(new Date(now.getFullYear(), now.getMonth(), 1)))
+  const [to, setTo] = useState(toISODate(now))
   const [loading, setLoading] = useState(true)
   const [kpis, setKpis] = useState<Kpis>({})
   const [schoolRows, setSchoolRows] = useState<SchoolRow[]>([])

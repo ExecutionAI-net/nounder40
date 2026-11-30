@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import Link from 'next/link'
 import { useTranslations, useLocale } from 'next-intl'
 import { apiFetch } from '@/lib/api/client'
@@ -8,7 +8,7 @@ import { openSchoolCalendarSocket, openTeacherCalendarSocket } from '@/lib/ws'
 import { schoolParam, scopeParam, useTeacherSchool, useTeacherScope } from '@/lib/teacher-scope'
 import ScopeToggle from '@/components/teacher/ScopeToggle'
 import MultiSelectFilter from '@/components/ui/MultiSelectFilter'
-import { formatDate, formatDateWeekday } from '@/lib/format-date'
+import { formatDate, formatDateWeekday, toISODate } from '@/lib/format-date'
 
 type Lesson = {
   id: string
@@ -34,10 +34,6 @@ type Lesson = {
 type StudentIndexRow = { id: string; name: string; lesson_ids: string[] }
 
 type ViewMode = 'day' | 'week' | 'month' | 'year'
-
-function toISO(d: Date) {
-  return d.toISOString().split('T')[0]
-}
 
 function getWeekDates(anchor: Date) {
   const day = anchor.getDay()
@@ -66,31 +62,40 @@ function getMonthDates(anchor: Date) {
 
 function getRangeForMode(anchor: Date, mode: ViewMode): { from: string; to: string } {
   if (mode === 'day') {
-    const s = toISO(anchor)
+    const s = toISODate(anchor)
     return { from: s, to: s }
   }
   if (mode === 'week') {
     const dates = getWeekDates(anchor)
-    return { from: toISO(dates[0]), to: toISO(dates[6]) }
+    return { from: toISODate(dates[0]), to: toISODate(dates[6]) }
   }
   if (mode === 'month') {
     const year = anchor.getFullYear()
     const month = anchor.getMonth()
     return {
-      from: toISO(new Date(year, month, 1)),
-      to: toISO(new Date(year, month + 1, 0)),
+      from: toISODate(new Date(year, month, 1)),
+      to: toISODate(new Date(year, month + 1, 0)),
     }
   }
   const year = anchor.getFullYear()
   return { from: `${year}-01-01`, to: `${year}-12-31` }
 }
 
+// Same day of the month it lands on, or its last one if that month is
+// shorter: with setMonth, 31 January + 1 month became 3 March and February
+// was skipped
+function shiftMonths(anchor: Date, months: number): Date {
+  const d = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1)
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+  d.setDate(Math.min(anchor.getDate(), lastDay))
+  return d
+}
+
 function navigate(anchor: Date, mode: ViewMode, dir: -1 | 1): Date {
+  if (mode === 'month') return shiftMonths(anchor, dir)
+  if (mode === 'year') return shiftMonths(anchor, dir * 12)
   const d = new Date(anchor)
-  if (mode === 'day') d.setDate(d.getDate() + dir)
-  else if (mode === 'week') d.setDate(d.getDate() + dir * 7)
-  else if (mode === 'month') d.setMonth(d.getMonth() + dir)
-  else d.setFullYear(d.getFullYear() + dir)
+  d.setDate(d.getDate() + (mode === 'day' ? dir : dir * 7))
   return d
 }
 
@@ -121,6 +126,10 @@ export default function TeacherCalendarPage() {
   const [lessons, setLessons] = useState<Lesson[]>([])
   const [studentIndex, setStudentIndex] = useState<StudentIndexRow[]>([])
   const [loading, setLoading] = useState(true)
+  // The last read of the lessons failed, and the query the lessons in memory
+  // answer (null until the first one arrives)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [lessonsQuery, setLessonsQuery] = useState<string | null>(null)
   const [selected, setSelected] = useState<Lesson | null>(null)
   // The same filters as the school calendar (Carlo, 2026-09-22): locations,
   // rooms, teachers, format, students. Options come from the lessons she
@@ -155,18 +164,37 @@ export default function TeacherCalendarPage() {
 
   const { from, to } = getRangeForMode(anchor, mode)
 
+  const query = `?from=${from}&to=${to}${scopeParam(scope)}${schoolParam(schoolId)}`
+  // The query on screen, for answers that arrive late: the one for a period
+  // (or scope) left in the meantime does not replace the lessons of this one
+  const shownQuery = useRef(query)
+  useEffect(() => { shownQuery.current = query }, [query])
+
+  // Several reads of the same query (server updates, "Try again"): the answer
+  // of the last request counts, not the last one to arrive
+  const readSeq = useRef(0)
+
   const fetchLessons = useCallback(async () => {
+    if (shownQuery.current !== query) return
+    const read = ++readSeq.current
     setLoading(true)
-    const query = `?from=${from}&to=${to}${scopeParam(scope)}${schoolParam(schoolId)}`
+    setLoadFailed(false)
     const [rows, index] = await Promise.all([
-      apiFetch<Lesson[]>(`/teacher/lessons/${query}`).catch((): Lesson[] => []),
+      // a failed read keeps the lessons already on screen and says so: it
+      // used to come back as an empty list, and the lessons vanished
+      apiFetch<Lesson[]>(`/teacher/lessons/${query}`).catch(() => null),
       // the students filter is lookup data: the calendar renders without it
       apiFetch<StudentIndexRow[]>(`/teacher/lessons-students/${query}`).catch((): StudentIndexRow[] => []),
     ])
-    setLessons(rows)
-    setStudentIndex(Array.isArray(index) ? index : [])
+    if (read !== readSeq.current) return
+    if (Array.isArray(rows)) {
+      setLessons(rows)
+      setStudentIndex(Array.isArray(index) ? index : [])
+      setLessonsQuery(query)
+    }
+    setLoadFailed(!Array.isArray(rows))
     setLoading(false)
-  }, [from, to, scope, schoolId])
+  }, [query])
 
   // Aspetta di sapere se ha il permesso: altrimenti si caricherebbe due volte
   useEffect(() => { if (scopeLoaded) fetchLessons() }, [fetchLessons, scopeLoaded])
@@ -199,7 +227,12 @@ export default function TeacherCalendarPage() {
     studentIndex.filter(s => filterStudents.includes(s.id)).flatMap(s => s.lesson_ids)
   )
 
-  const filteredLessons = lessons.filter(l => {
+  // The lessons in memory answer another query (period, scope or school) and
+  // this one's never came: they are not shown under it, and the day cannot
+  // claim there are no lessons
+  const periodMissing = loadFailed && lessonsQuery !== query
+
+  const filteredLessons = (periodMissing ? [] : lessons).filter(l => {
     if (filterLocation.length && !filterLocation.includes(l.location_name ?? '')) return false
     if (filterRoom.length && !filterRoom.includes(l.room_name ?? '')) return false
     if (filterTeacher.length && !filterTeacher.includes(l.teacher ?? '')) return false
@@ -216,7 +249,7 @@ export default function TeacherCalendarPage() {
     return filteredLessons.filter((l) => l.date === dateStr)
   }
 
-  const today = toISO(new Date())
+  const today = toISODate(new Date())
 
   return (
     <div>
@@ -307,24 +340,31 @@ export default function TeacherCalendarPage() {
 
       <div className="flex gap-4">
         <div className="flex-1 min-w-0">
+          {loadFailed && (
+            // a failed read is not a period without lessons: say so, with a way to try again
+            <div className="mb-4 p-3 bg-red-50 text-red-600 text-sm rounded-lg">
+              {t('lessonsLoadFailed')}{' '}
+              <button type="button" onClick={fetchLessons} className="font-medium underline hover:text-red-700">{t('retry')}</button>
+            </div>
+          )}
           {/* DAY VIEW */}
           {mode === 'day' && (
             <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
-              <div className={`p-4 border-b border-gray-100 ${today === toISO(anchor) ? 'bg-gray-800/5' : ''}`}>
+              <div className={`p-4 border-b border-gray-100 ${today === toISODate(anchor) ? 'bg-gray-800/5' : ''}`}>
                 <p className="text-sm font-semibold text-gray-700">
                   {formatDateWeekday(anchor, uiLocale, 'long')}
                 </p>
               </div>
               <div className="p-4 min-h-64">
                 {loading ? (
-                  <p className="text-xs text-gray-300">{t('noLessons')}</p>
-                ) : lessonsForDay(toISO(anchor)).length === 0 ? (
-                  <p className="text-sm text-gray-400 text-center mt-8">{t('emptyStateMonth')}</p>
+                  <p className="text-xs text-gray-300">{t('loading')}</p>
+                ) : lessonsForDay(toISODate(anchor)).length === 0 ? (
+                  periodMissing ? null : <p className="text-sm text-gray-400 text-center mt-8">{t('emptyStateMonth')}</p>
                 ) : (
                   <div className="space-y-2">
                     {/* Array.prototype.sort è stabile: a parità di ora resta l'ordine
                         del server, cioè quello dei corsi scelto dalla scuola. */}
-                    {lessonsForDay(toISO(anchor))
+                    {lessonsForDay(toISODate(anchor))
                       .sort((a, b) => a.start_time.localeCompare(b.start_time))
                       .map((l) => (
                         <button
@@ -359,7 +399,7 @@ export default function TeacherCalendarPage() {
               <div className="min-w-[700px]">
               <div className="grid grid-cols-7 border-b border-gray-100">
                 {getWeekDates(anchor).map((d, i) => {
-                  const isToday = toISO(d) === today
+                  const isToday = toISODate(d) === today
                   return (
                     <div key={i} className={`p-3 text-center border-r border-gray-100 last:border-r-0 ${isToday ? 'bg-gray-800/5' : ''}`}>
                       <p className="text-xs text-gray-400 font-medium">{DAYS_SHORT[i]}</p>
@@ -370,12 +410,12 @@ export default function TeacherCalendarPage() {
               </div>
               <div className="grid grid-cols-7 min-h-96">
                 {getWeekDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const dayLessons = lessonsForDay(dateStr)
                   const isToday = dateStr === today
                   return (
                     <div key={i} className={`p-2 border-r border-gray-100 last:border-r-0 space-y-1.5 ${isToday ? 'bg-gray-800/5' : ''}`}>
-                      {loading && i === 0 && <div className="text-xs text-gray-300 mt-2">{t('noLessons')}</div>}
+                      {loading && i === 0 && <div className="text-xs text-gray-300 mt-2">{t('loading')}</div>}
                       {dayLessons.map((l) => (
                         <button
                           key={l.id}
@@ -409,7 +449,7 @@ export default function TeacherCalendarPage() {
               </div>
               <div className="grid grid-cols-7">
                 {getMonthDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const inMonth = d.getMonth() === anchor.getMonth()
                   const isToday = dateStr === today
                   const dayLessons = lessonsForDay(dateStr)
@@ -425,23 +465,28 @@ export default function TeacherCalendarPage() {
                       }`}>
                         {d.getDate()}
                       </p>
-                      {loading && i === 0 ? null : (
-                        <div className="space-y-0.5">
-                          {dayLessons.slice(0, 3).map((l) => (
-                            <button
-                              key={l.id}
-                              onClick={() => setSelected(l)}
-                              className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
-                              style={{ backgroundColor: l.color || '#374151', color: '#fff' }}
-                            >
-                              {l.start_time.slice(0, 5)} {l.has_internal_notes ? "📝 " : ""}{l.lesson_type_name}
-                            </button>
-                          ))}
-                          {dayLessons.length > 3 && (
-                            <p className="text-xs text-gray-400 pl-1">{t('moreLessons', { count: dayLessons.length - 3 })}</p>
-                          )}
-                        </div>
-                      )}
+                      <div className="space-y-0.5">
+                        {dayLessons.slice(0, 3).map((l) => (
+                          <button
+                            key={l.id}
+                            onClick={() => setSelected(l)}
+                            className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
+                            style={{ backgroundColor: l.color || '#374151', color: '#fff' }}
+                          >
+                            {l.start_time.slice(0, 5)} {l.has_internal_notes ? "📝 " : ""}{l.lesson_type_name}
+                          </button>
+                        ))}
+                        {dayLessons.length > 3 && (
+                          // the rest of the day's lessons: opens the Day view
+                          <button
+                            type="button"
+                            onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
+                            className="w-full text-left text-xs font-medium text-gray-700 pl-1 py-0.5 rounded hover:bg-gray-800/5 hover:underline transition"
+                          >
+                            {t('moreLessons', { count: dayLessons.length - 3 })}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}
@@ -464,10 +509,10 @@ export default function TeacherCalendarPage() {
                   d.setDate(1 - startOffset + i)
                   return d
                 })
-                const monthLessons = filteredLessons.filter((l) => {
-                  const lDate = new Date(l.date)
-                  return lDate.getFullYear() === year && lDate.getMonth() === mi
-                })
+                // by text, not by Date: `new Date('2026-11-01')` is UTC midnight,
+                // which west of Greenwich falls in the month before
+                const monthPrefix = `${year}-${String(mi + 1).padStart(2, '0')}-`
+                const monthLessons = filteredLessons.filter((l) => l.date.startsWith(monthPrefix))
                 const lessonDates = new Set(monthLessons.map((l) => l.date))
 
                 return (
@@ -485,7 +530,7 @@ export default function TeacherCalendarPage() {
                     </div>
                     <div className="grid grid-cols-7 gap-y-0.5">
                       {cells.map((d, i) => {
-                        const dateStr = toISO(d)
+                        const dateStr = toISODate(d)
                         const inMonth = d.getMonth() === mi
                         const isToday = dateStr === today
                         const hasLesson = lessonDates.has(dateStr)

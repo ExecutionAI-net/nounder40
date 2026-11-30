@@ -10,7 +10,7 @@ import { apiFetch } from '@/lib/api/client'
 import { formatClosureDate, schoolClosedDate } from '@/lib/lesson-closure'
 import { useAuth } from '@/lib/api/auth-context'
 import { openSchoolCalendarSocket } from '@/lib/ws'
-import { formatDate, formatDateWeekday } from '@/lib/format-date'
+import { formatDate, formatDateWeekday, toISODate } from '@/lib/format-date'
 
 export type Lesson = {
   id: string
@@ -55,10 +55,6 @@ function monthNames(locale: string): string[] {
   )
 }
 
-function toISO(d: Date) {
-  return d.toISOString().split('T')[0]
-}
-
 function getWeekDates(anchor: Date) {
   const day = anchor.getDay()
   const monday = new Date(anchor)
@@ -86,31 +82,39 @@ function getMonthDates(anchor: Date) {
 
 function getRangeForMode(anchor: Date, mode: ViewMode): { from: string; to: string } {
   if (mode === 'day') {
-    const s = toISO(anchor)
+    const s = toISODate(anchor)
     return { from: s, to: s }
   }
   if (mode === 'week') {
     const dates = getWeekDates(anchor)
-    return { from: toISO(dates[0]), to: toISO(dates[6]) }
+    return { from: toISODate(dates[0]), to: toISODate(dates[6]) }
   }
   if (mode === 'month') {
     const year = anchor.getFullYear()
     const month = anchor.getMonth()
     return {
-      from: toISO(new Date(year, month, 1)),
-      to: toISO(new Date(year, month + 1, 0)),
+      from: toISODate(new Date(year, month, 1)),
+      to: toISODate(new Date(year, month + 1, 0)),
     }
   }
   const year = anchor.getFullYear()
   return { from: `${year}-01-01`, to: `${year}-12-31` }
 }
 
+// Stesso giorno del mese d'arrivo, o il suo ultimo se è più corto: con
+// setMonth il 31 gennaio + 1 mese diventava il 3 marzo e febbraio si saltava
+function shiftMonths(anchor: Date, months: number): Date {
+  const d = new Date(anchor.getFullYear(), anchor.getMonth() + months, 1)
+  const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+  d.setDate(Math.min(anchor.getDate(), lastDay))
+  return d
+}
+
 function navigate(anchor: Date, mode: ViewMode, dir: -1 | 1): Date {
+  if (mode === 'month') return shiftMonths(anchor, dir)
+  if (mode === 'year') return shiftMonths(anchor, dir * 12)
   const d = new Date(anchor)
-  if (mode === 'day') d.setDate(d.getDate() + dir)
-  else if (mode === 'week') d.setDate(d.getDate() + dir * 7)
-  else if (mode === 'month') d.setMonth(d.getMonth() + dir)
-  else d.setFullYear(d.getFullYear() + dir)
+  d.setDate(d.getDate() + (mode === 'day' ? dir : dir * 7))
   return d
 }
 
@@ -139,6 +143,7 @@ function getClosureForDate(dateStr: string, closures: Closure[]): Closure | null
 
 interface Props {
   initialLessons: Lesson[]
+  initialRange: { from: string; to: string }
   teacherOptions: TeacherOption[]
   studentOptions: StudentOption[]
   initialCourses: CourseOption[]
@@ -153,7 +158,7 @@ function chipStyle(l: { status: string; courses?: { color?: string | null } | nu
     : { backgroundColor: l.courses?.color ?? '#6B1F3A', color: '#fff' }
 }
 
-export default function CalendarClient({ initialLessons, teacherOptions, studentOptions, initialCourses, initialClosures }: Props) {
+export default function CalendarClient({ initialLessons, initialRange, teacherOptions, studentOptions, initialCourses, initialClosures }: Props) {
   const t = useTranslations('school.calendar')
   const tClosure = useTranslations('closureDates')
   // Iniziali del giorno per la vista anno, nella lingua dell'utente
@@ -173,8 +178,14 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
     if (window.innerWidth < 768) setMode('day')
   }, [])
   const [lessons, setLessons] = useState<Lesson[]>(initialLessons)
+  // Il periodo a cui appartengono le lezioni in memoria. Non è sempre quello a
+  // schermo: mentre se ne carica un altro, o se la lettura fallisce, restano
+  // le lezioni di prima
+  const [lessonsRange, setLessonsRange] = useState(initialRange)
   const [closures, setClosures] = useState<Closure[]>(initialClosures)
   const [loading, setLoading] = useState(false)
+  // L'ultima lettura delle lezioni non è riuscita
+  const [loadFailed, setLoadFailed] = useState(false)
   const [selected, setSelected] = useState<Lesson | null>(null)
   const isFirstRender = useRef(true)
 
@@ -240,12 +251,32 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
   }
 
   const { from, to } = getRangeForMode(anchor, mode)
+  // Il periodo a schermo, per le risposte che arrivano in ritardo: quella di
+  // un periodo lasciato nel frattempo non sostituisce le lezioni di questo
+  const shownRange = useRef({ from, to })
+  useEffect(() => { shownRange.current = { from, to } }, [from, to])
+
+  // Più letture dello stesso periodo (aggiornamenti dal server, "Riprova"):
+  // vale la risposta dell'ultima richiesta, non l'ultima ad arrivare
+  const readSeq = useRef(0)
 
   const fetchLessons = useCallback(async () => {
+    // chiamata rimasta da un periodo già lasciato (dopo un'eliminazione finita
+    // tardi): non c'è niente da leggere, e non deve lasciare "Caricamento…"
+    if (shownRange.current.from !== from || shownRange.current.to !== to) return
+    const read = ++readSeq.current
     setLoading(true)
+    setLoadFailed(false)
+    let data: Lesson[] | null = null
     try {
-      setLessons(await apiFetch<Lesson[]>(`/school/lessons-feed/?from=${from}&to=${to}`))
+      data = await apiFetch<Lesson[]>(`/school/lessons-feed/?from=${from}&to=${to}`)
     } catch { /* keep previous lessons on error */ }
+    if (read !== readSeq.current) return
+    if (data) {
+      setLessons(data)
+      setLessonsRange({ from, to })
+    }
+    setLoadFailed(!data)
     setLoading(false)
   }, [from, to])
 
@@ -257,10 +288,12 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false
-      return
+      // le prime lezioni le passa la pagina: la lettura si salta solo se sono
+      // proprio quelle del periodo a schermo
+      if (initialRange.from === from && initialRange.to === to) return
     }
     fetchLessons()
-  }, [fetchLessons])
+  }, [fetchLessons, initialRange, from, to])
 
   useEffect(() => {
     fetchClosures()
@@ -290,7 +323,12 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
       .filter(Boolean)
   )] as string[]
 
-  const filteredLessons = lessons.filter(l => {
+  // Le lezioni in memoria sono di un altro periodo e quelle di questo non sono
+  // arrivate: non si mostrano (sarebbero un pezzo del periodo, o un altro), e
+  // il giorno non può dire "nessuna lezione"
+  const periodMissing = loadFailed && (lessonsRange.from !== from || lessonsRange.to !== to)
+
+  const filteredLessons = (periodMissing ? [] : lessons).filter(l => {
     if (filterLocation.length && !filterLocation.includes(l.school_rooms?.school_locations?.name ?? '')) return false
     if (filterRoom.length && !filterRoom.includes(l.school_rooms?.name ?? '')) return false
     if (filterTeacher.length && !filterTeacher.includes(l.teachers?.name ?? '')) return false
@@ -319,7 +357,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
     return filteredLessons.filter((l) => l.date === dateStr)
   }
 
-  const today = toISO(new Date())
+  const today = toISODate(new Date())
 
   return (
     <div>
@@ -394,13 +432,22 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
           onChange={setFilterFormat}
         />
         {/* Secondo passo dopo l'annullamento: le annullate dell'intervallo
-            mostrato spariscono da tutti i calendari */}
-        <PurgeCancelledButton
-          from={from}
-          to={to}
-          count={lessons.filter(l => l.status === 'cancelled').length}
-          onDone={() => { setSelected(null); fetchLessons() }}
-        />
+            mostrato spariscono da tutti i calendari. Solo quando le lezioni in
+            memoria sono di quell'intervallo: altrimenti il numero sul bottone
+            (e nella conferma) sarebbe di un periodo e l'eliminazione di un altro.
+            Nascosto, non tolto: tiene il posto e i filtri accanto non saltano */}
+        <span className={`contents ${lessonsRange.from === from && lessonsRange.to === to ? '' : 'invisible'}`}>
+          <PurgeCancelledButton
+            // un periodo nuovo riparte da capo (niente "clicca di nuovo" rimasto
+            // dal periodo di prima); a ogni rilettura delle lezioni richiede il numero
+            key={`${from}|${to}`}
+            from={from}
+            to={to}
+            refreshKey={lessons}
+            count={lessons.filter(l => l.status === 'cancelled').length}
+            onDone={() => { setSelected(null); fetchLessons() }}
+          />
+        </span>
 
         <MultiSelectFilter
           label={t('allClients')}
@@ -475,11 +522,19 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
         </div>
       )}
 
+      {loadFailed && (
+        // una lettura fallita non è un periodo senza lezioni: lo dice, con il modo di riprovare
+        <div className="mb-4 p-3 bg-red-50 text-red-600 text-sm rounded-lg">
+          {t('lessonsLoadFailed')}{' '}
+          <button type="button" onClick={fetchLessons} className="font-medium underline hover:text-red-700">{t('retry')}</button>
+        </div>
+      )}
+
       <div className="flex gap-4">
         <div className="flex-1 min-w-0">
           {/* DAY VIEW */}
           {mode === 'day' && (() => {
-            const dateStr = toISO(anchor)
+            const dateStr = toISODate(anchor)
             const closure = getClosureForDate(dateStr, closures)
             return (
               <div className="bg-white rounded-xl border border-gray-100 overflow-hidden">
@@ -499,9 +554,11 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
                   {loading ? (
                     <p className="text-xs text-gray-300">{t('loading')}</p>
                   ) : lessonsForDay(dateStr).length === 0 ? (
-                    <p className="text-sm text-gray-400 text-center mt-8">
-                      {closure ? t('schoolClosed', { note: closure.notes ?? t('closed') }) : t('noClasses')}
-                    </p>
+                    periodMissing ? null : (
+                      <p className="text-sm text-gray-400 text-center mt-8">
+                        {closure ? t('schoolClosed', { note: closure.notes ?? t('closed') }) : t('noClasses')}
+                      </p>
+                    )
                   ) : (
                     <div className="space-y-2">
                       {/* Stessa ora: prima il corso che la scuola ha messo prima nella
@@ -543,8 +600,8 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
               <div className="min-w-[700px]">
               <div className="grid grid-cols-7 border-b border-gray-100">
                 {getWeekDates(anchor).map((d, i) => {
-                  const isToday = toISO(d) === today
-                  const closure = getClosureForDate(toISO(d), closures)
+                  const isToday = toISODate(d) === today
+                  const closure = getClosureForDate(toISODate(d), closures)
                   return (
                     <div key={i} className={`p-3 text-center border-r border-gray-100 last:border-r-0 ${closure ? 'bg-amber-50' : isToday ? 'bg-[#6B1F3A]/5' : ''}`}>
                       <p className="text-xs text-gray-400 font-medium">{weekDayNames[i]}</p>
@@ -560,7 +617,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
               </div>
               <div className="grid grid-cols-7 min-h-96">
                 {getWeekDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const dayLessons = lessonsForDay(dateStr)
                   const isToday = dateStr === today
                   const closure = getClosureForDate(dateStr, closures)
@@ -600,7 +657,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
               </div>
               <div className="grid grid-cols-7">
                 {getMonthDates(anchor).map((d, i) => {
-                  const dateStr = toISO(d)
+                  const dateStr = toISODate(d)
                   const inMonth = d.getMonth() === anchor.getMonth()
                   const isToday = dateStr === today
                   const dayLessons = lessonsForDay(dateStr)
@@ -617,28 +674,33 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
                       }`}>
                         {d.getDate()}
                       </p>
-                      {loading && i === 0 ? null : (
-                        <div className="space-y-0.5">
-                          {closure && (
-                            <div className="w-full text-left rounded px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-700 font-medium truncate border border-amber-200">
-                              🔒 {closure.notes ?? t('closureDay')}
-                            </div>
-                          )}
-                          {dayLessons.slice(0, closure ? 2 : 3).map((l) => (
-                            <button
-                              key={l.id}
-                              onClick={() => setSelected(l)}
-                              className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
-                              style={chipStyle(l)}
-                            >
-                              {l.start_time.slice(0, 5)} {l.courses?.name ?? l.lesson_types?.name_en}
-                            </button>
-                          ))}
-                          {dayLessons.length > (closure ? 2 : 3) && (
-                            <p className="text-xs text-gray-400 pl-1">+{dayLessons.length - (closure ? 2 : 3)} more</p>
-                          )}
-                        </div>
-                      )}
+                      <div className="space-y-0.5">
+                        {closure && (
+                          <div className="w-full text-left rounded px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-700 font-medium truncate border border-amber-200">
+                            🔒 {closure.notes ?? t('closureDay')}
+                          </div>
+                        )}
+                        {dayLessons.slice(0, closure ? 2 : 3).map((l) => (
+                          <button
+                            key={l.id}
+                            onClick={() => setSelected(l)}
+                            className="w-full text-left rounded px-1.5 py-0.5 text-xs truncate transition hover:opacity-80"
+                            style={chipStyle(l)}
+                          >
+                            {l.start_time.slice(0, 5)} {l.courses?.name ?? l.lesson_types?.name_en}
+                          </button>
+                        ))}
+                        {dayLessons.length > (closure ? 2 : 3) && (
+                          // le altre lezioni del giorno: apre la vista Giorno
+                          <button
+                            type="button"
+                            onClick={() => { setAnchor(d); setMode('day'); setSelected(null) }}
+                            className="w-full text-left text-xs font-medium text-[#6B1F3A] pl-1 py-0.5 rounded hover:bg-[#6B1F3A]/5 hover:underline transition"
+                          >
+                            {t('moreLessons', { count: dayLessons.length - (closure ? 2 : 3) })}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}
@@ -661,10 +723,10 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
                   d.setDate(1 - startOffset + i)
                   return d
                 })
-                const monthLessons = filteredLessons.filter((l) => {
-                  const lDate = new Date(l.date)
-                  return lDate.getFullYear() === year && lDate.getMonth() === mi
-                })
+                // per testo, non per Date: `new Date('2026-11-01')` è mezzanotte
+                // UTC, che a ovest di Greenwich cade nel mese prima
+                const monthPrefix = `${year}-${String(mi + 1).padStart(2, '0')}-`
+                const monthLessons = filteredLessons.filter((l) => l.date.startsWith(monthPrefix))
                 const lessonDates = new Set(monthLessons.map((l) => l.date))
 
                 return (
@@ -682,7 +744,7 @@ export default function CalendarClient({ initialLessons, teacherOptions, student
                     </div>
                     <div className="grid grid-cols-7 gap-y-0.5">
                       {cells.map((d, i) => {
-                        const dateStr = toISO(d)
+                        const dateStr = toISODate(d)
                         const inMonth = d.getMonth() === mi
                         const isToday = dateStr === today
                         const hasLesson = lessonDates.has(dateStr)

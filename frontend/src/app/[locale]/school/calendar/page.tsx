@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { apiFetch } from '@/lib/api/client'
+import { toISODate } from '@/lib/format-date'
 import CalendarClient, { type Lesson, type TeacherOption, type StudentOption, type CourseOption, type Closure } from './CalendarClient'
 
 /** Returns Monday–Sunday ISO strings for the current week */
@@ -13,8 +14,7 @@ function getCurrentWeekRange(): { from: string; to: string } {
   monday.setDate(today.getDate() - ((day + 6) % 7))
   const sunday = new Date(monday)
   sunday.setDate(monday.getDate() + 6)
-  const toISO = (d: Date) => d.toISOString().split('T')[0]
-  return { from: toISO(monday), to: toISO(sunday) }
+  return { from: toISODate(monday), to: toISODate(sunday) }
 }
 
 export default function CalendarPage() {
@@ -26,10 +26,13 @@ export default function CalendarPage() {
   const [closures, setClosures] = useState<Closure[]>([])
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState(false)
+  // The week the first lessons are read for: the calendar is told, so it
+  // knows which period the lessons it starts with belong to
+  const [range] = useState(getCurrentWeekRange)
 
   useEffect(() => {
     async function load() {
-      const { from, to } = getCurrentWeekRange()
+      const { from, to } = range
 
       type TeachersResponse = { teachers: { teachers: { id: string; name: string } | null }[] }
       type StudentRow = { students: { id: string; name: string; first_name?: string; last_name?: string } }
@@ -53,7 +56,7 @@ export default function CalendarPage() {
       setLoaded(true)
     }
     load().catch(() => setError(true))
-  }, [])
+  }, [range])
 
   if (error) return <div className="text-sm text-red-600">{t('loadError')}</div>
   if (!loaded) return <div className="text-sm text-gray-400">{t('loading')}</div>
@@ -61,6 +64,7 @@ export default function CalendarPage() {
   return (
     <CalendarClient
       initialLessons={lessons}
+      initialRange={range}
       teacherOptions={teacherOptions}
       studentOptions={studentOptions}
       initialCourses={courses}

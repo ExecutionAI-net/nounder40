@@ -49,7 +49,10 @@ export function formatDateWeekday(value: DateInput, locale: string, weekday: 'sh
 }
 
 // A JS Date as dd-mm-yyyy (kept for the callers that hold a Date)
-/** A local Date -> `YYYY-MM-DD` (what date inputs and the API take). */
+/** A local Date -> `YYYY-MM-DD` (what date inputs and the API take).
+ * Never `toISOString()` for this: it reads the date in UTC, and east of
+ * Greenwich local midnight is still the day before — the calendars' month
+ * view showed every day's lessons one cell late because of it. */
 export function toISODate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
