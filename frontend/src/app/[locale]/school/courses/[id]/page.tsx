@@ -1,6 +1,7 @@
 ﻿'use client'
 
 import { useEffect, useRef, useState, use, useMemo } from 'react'
+import BulkCancelLessonsButton from '@/components/school/BulkCancelLessonsButton'
 import CancelLessonButton from '@/components/school/CancelLessonButton'
 import DeleteLessonButton from '@/components/school/DeleteLessonButton'
 import PurgeCancelledButton from '@/components/school/PurgeCancelledButton'
@@ -84,8 +85,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
 
   // Bulk selection
   const [selected, setSelected] = useState<Set<string>>(new Set())
+  // Lives here, not in the button: this page unmounts its whole tree on
+  // every reload, and the "Cancelling…" lock must survive that
   const [bulkCancelling, setBulkCancelling] = useState(false)
-  const [showBulkConfirm, setShowBulkConfirm] = useState(false)
+  // the lessons the last bulk cancel could not cancel
+  const [bulkFailedIds, setBulkFailedIds] = useState<string[]>([])
 
   // Filters
   // Filtri multiselezione + intervallo date
@@ -219,16 +223,15 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
     setLoading(false)
   }
 
-  async function handleBulkCancel() {
-    setBulkCancelling(true)
-    setShowBulkConfirm(false)
-    setError(null)
-    for (const classId of selected) {
-      await apiFetch(`/school/classes/${classId}/`, { method: 'DELETE' }).catch(() => {})
-    }
-    setSelected(new Set())
-    setBulkCancelling(false)
-    loadAll()
+  // Fresh booking counts and statuses for the bulk-cancel confirmation,
+  // without loadAll() (which swaps the whole page for the loading line)
+  async function refreshClasses() {
+    const fresh = await apiFetch<{ id: string; current_bookings: number; status: string }[]>(`/school/lessons/?course=${id}`)
+    const byId = new Map(fresh.map(l => [l.id, l]))
+    setClasses(prev => prev.flatMap(c => {
+      const f = byId.get(c.id)
+      return f ? [{ ...c, current_bookings: f.current_bookings, status: f.status }] : []
+    }))
   }
 
   async function handleAddClass() {
@@ -443,6 +446,13 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
     : null
 
   const selectableClasses = filteredClasses.filter(c => c.status !== 'cancelled')
+  // Bulk cancel hits exactly what the row button "Cancel lesson" would: the
+  // selected lessons that are shown and still "scheduled" (same rule as the
+  // Lessons page). A completed lesson (attendance taken) stays selectable
+  // for bulk edit, but is never cancelled in bulk.
+  const cancellableSelected = filteredClasses.filter(c => selected.has(c.id) && c.status === 'scheduled')
+  // still to cancel: the message goes away once they are cancelled some other way
+  const bulkFailed = classes.filter(c => bulkFailedIds.includes(c.id) && c.status === 'scheduled').length
   const allSelected = selectableClasses.length > 0 && selected.size === selectableClasses.length
   const someSelected = selected.size > 0
   const hasActiveFilters = !!(filterTeachers.length || filterRooms.length || filterStartHours.length || filterDays.length || filterModes.length || filterFrom || filterTo)
@@ -502,6 +512,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
       )}
 
       {error && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{error}</div>}
+      {bulkFailed > 0 && <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{t('bulkCancelFailed', { count: bulkFailed })}</div>}
 
       {/* R2-M7: generazione ricorrente — le lezioni cadute su un giorno di
           chiusura non esistono, e la scuola deve saperlo */}
@@ -545,7 +556,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit">
             {(['upcoming', 'past', 'all'] as Filter[]).map(f => (
-              <button key={f} onClick={() => { setFilter(f); setSelected(new Set()) }}
+              <button key={f} onClick={() => { if (f !== filter) { setFilter(f); setSelected(new Set()) } }}
                 className={`px-4 py-1.5 rounded-md text-sm font-medium transition capitalize ${
                   filter === f ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
                 }`}>
@@ -556,22 +567,29 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
 
           <div className="flex items-center gap-2 flex-wrap">
             {someSelected && (
-              <>
-                <button
-                  onClick={openBulkEdit}
-                  className="flex items-center gap-2 px-4 py-2 bg-[#6B1F3A] text-white rounded-lg text-sm font-medium hover:bg-[#5a1930] transition"
-                >
-                  {t('bulkEditTitle', { count: selected.size })}
-                </button>
-                <button
-                  onClick={() => setShowBulkConfirm(true)}
-                  disabled={bulkCancelling}
-                  className="flex items-center gap-2 px-4 py-2 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition disabled:opacity-50"
-                >
-                  {bulkCancelling ? t('cancelling') : t('cancelCount', { count: selected.size })}
-                </button>
-              </>
+              <button
+                onClick={openBulkEdit}
+                className="flex items-center gap-2 px-4 py-2 bg-[#6B1F3A] text-white rounded-lg text-sm font-medium hover:bg-[#5a1930] transition"
+              >
+                {t('bulkEditTitle', { count: selected.size })}
+              </button>
             )}
+            {/* "Cancel N lessons" + its confirmation: the same component as the Lessons page */}
+            <BulkCancelLessonsButton
+              lessons={cancellableSelected.map(c => ({ id: c.id, bookings: c.current_bookings, date: c.date, start_time: c.start_time }))}
+              busy={bulkCancelling}
+              onBusyChange={setBulkCancelling}
+              onBeforeConfirm={refreshClasses}
+              // The cancelled ones leave the selection as it is NOW (a filter
+              // changed during the run has already cleared it); the failed
+              // ones stay selected, to try again
+              onDone={({ cancelled, failed }) => {
+                setError(null)
+                setBulkFailedIds(failed)
+                setSelected(prev => new Set([...prev].filter(x => !cancelled.includes(x))))
+                loadAll()
+              }}
+            />
             {/* Second step after cancellation: this course's cancelled lessons
                 disappear from every calendar (same button as the Lessons page) */}
             {cancelledRange && (
@@ -588,9 +606,11 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
 
         {/* Filter dropdowns — multiselezione */}
         <div className="flex items-center gap-2 flex-wrap">
-          <input type="date" value={filterFrom} onChange={e => setFilterFrom(e.target.value)}
+          {/* like every other filter: a new date range clears the selection,
+              so a lesson it hides is never edited or cancelled in bulk */}
+          <input type="date" value={filterFrom} onChange={e => { setFilterFrom(e.target.value); setSelected(new Set()) }}
             className="px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none bg-white" title={t('filterFrom')} />
-          <input type="date" value={filterTo} onChange={e => setFilterTo(e.target.value)}
+          <input type="date" value={filterTo} onChange={e => { setFilterTo(e.target.value); setSelected(new Set()) }}
             className="px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none bg-white" title={t('filterTo')} />
           <MultiFilterSelect label={t('filterAllTeachers')} selected={filterTeachers}
             options={uniqueTeachers.map(tc => ({ value: tc.id, label: tc.name }))}
@@ -812,7 +832,7 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
                 {/* past lessons too: one never held (no attendance taken, still
                     "scheduled") is cancelled and then deleted like a future one;
                     a held lesson is "completed" and stays */}
-                {cls.status === 'scheduled' && (
+                {cls.status === 'scheduled' && !bulkCancelling && (
                   <CancelLessonButton lessonId={cls.id} bookings={cls.current_bookings} past={cls.date < today} onDone={loadAll} onError={err => setError(errMsg(err, tList('errorGeneric')))} />
                 )}
                 {cls.status === 'cancelled' && (
@@ -821,26 +841,6 @@ export default function CourseDetailPage({ params }: { params: Promise<{ id: str
               </div>
             </div>
           ))}
-        </div>
-      )}
-
-      {/* Bulk cancel confirmation modal */}
-      {showBulkConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full mx-4 space-y-4">
-            <h3 className="font-semibold text-gray-900 text-base">{t('bulkCancelTitle', { count: selected.size })}</h3>
-            <p className="text-sm text-gray-500">{t('bulkCancelDesc')}</p>
-            <div className="flex gap-2 pt-1">
-              <button onClick={handleBulkCancel}
-                className="flex-1 px-4 py-2.5 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition">
-                {t('yesCancelAll')}
-              </button>
-              <button onClick={() => setShowBulkConfirm(false)}
-                className="flex-1 px-4 py-2.5 border border-gray-200 text-gray-600 rounded-lg text-sm hover:bg-gray-50 transition">
-                {t('goBack')}
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>

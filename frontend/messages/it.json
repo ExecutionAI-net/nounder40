@@ -1752,7 +1752,9 @@
         "addClass": "Aggiungi lezione",
         "addClassTitle": "Aggiungi lezione",
         "back": "Indietro",
-        "bulkCancelDesc": "Tutte le allieve prenotate verranno rimborsate e avvisate via email. Non si può annullare.",
+        "bulkCancelDesc": "{count, plural, =0 {Nessuna prenotazione: nessun rimborso, nessuna email.} one {Verrà rimborsata # prenotazione e l'allieva avvisata via email.} other {Verranno rimborsate # prenotazioni e le allieve avvisate via email.}} Non si può annullare.",
+        "bulkCancelPast": "{count, plural, one {# lezione è già iniziata o passata: sei sicura che non si sia svolta?} other {# lezioni sono già iniziate o passate: sei sicura che non si siano svolte?}}",
+        "bulkCancelFailed": "{count, plural, one {# lezione non è stata annullata. Riprova.} other {# lezioni non sono state annullate. Riprova.}}",
         "bulkEditTitle": "{count, plural, one {Modifica # lezione} other {Modifica # lezioni}}",
         "bulkEditHint": "Verranno aggiornati solo i campi che compili. I campi lasciati vuoti non vengono modificati. Se le lezioni selezionate hanno valori diversi per un campo, quel campo appare vuoto.",
         "bulkNoticeCount": "{count, plural, one {# lezione selezionata.} other {# lezioni selezionate.}}",
@@ -3247,7 +3249,7 @@
       "colCourse": "Corso",
       "colTeacher": "Insegnante",
       "colRoom": "Aula",
-      "colBookings": "Iscritti",
+      "colBookings": "Iscritte",
       "colStatus": "Stato",
       "open": "Apri",
       "attendance": "Presenze",
@@ -3261,7 +3263,8 @@
       "filterMode": "Online/In sede",
       "modeOnline": "🌐 Online",
       "modeInPerson": "📍 In sede",
-      "colMode": "Modalità"
+      "colMode": "Modalità",
+      "filterBookings": "Numero iscritte"
     },
     "calendar": {
       "addClass": "+ Aggiungi lezione",
