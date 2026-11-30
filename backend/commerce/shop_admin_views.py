@@ -194,18 +194,33 @@ class HQShopImagesView(APIView):
 
 
 class HQShopSalesView(APIView):
-    """GET (sales log, most recent first, capped at 500) / POST (multi-line
-    manual sale, cart-style) /api/hq/shop/sales/. On create: scales stock
+    """GET (the whole sales log, most recent first) / POST (multi-line
+    manual sale, cart-style) /api/hq/shop-sales/. On create: scales stock
     (never below zero), distributes any manual discount proportionally
     across lines (last line absorbs rounding), and computes school +
-    referrer commission on the post-discount (net) amount per line."""
+    referrer commission on the post-discount (net) amount per line.
+
+    The log is whole on purpose: the page filters by period, totals and
+    exports the lines it is handed, so the old cap at the latest 500 made an
+    earlier month unreachable and its totals short, with nothing saying so.
+    One query; of product, student and school only the name is read, which
+    is all the serializer shows of them. If the log ever grows into the tens
+    of thousands of lines, send the period to the server as the payments
+    pages do rather than bring a cap back."""
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         if not is_hq(request.user):
             raise PermissionDenied("HQ only.")
-        qs = ShopSale.objects.select_related("product", "student", "school").order_by("-sold_at", "-created_at")[:500]
+        own = [f.name for f in ShopSale._meta.concrete_fields]
+        qs = (
+            ShopSale.objects.select_related("product", "student", "school")
+            .only(*own, "product__name", "student__name", "school__name")
+            # `id` last: the lines of one cart are written together and can
+            # share a timestamp, and the register must not reshuffle on reload
+            .order_by("-sold_at", "-created_at", "id")
+        )
         return Response(ShopSaleSerializer(qs, many=True).data)
 
     def post(self, request):
