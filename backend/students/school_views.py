@@ -364,6 +364,8 @@ def _package_card(sp: StudentPackage, course_costs: dict) -> dict:
         "credits_total": sp.credits_total,
         "credits_remaining": sp.credits_remaining,
         "purchased_at": sp.purchased_at,
+        # Buy-ahead: the window opens later than the purchase (None = at purchase).
+        "starts_at": sp.starts_at,
         "expires_at": sp.expires_at,
         "status": sp.status,
         "lesson_credit_cost": str(cost) if cost is not None else None,

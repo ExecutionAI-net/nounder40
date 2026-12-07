@@ -31,6 +31,7 @@ type PackageCard = {
   credits_total: number | string
   credits_remaining: number | string
   purchased_at: string
+  starts_at?: string | null
   expires_at: string | null
   status: string
   // Credits told as lessons when the package has one per-lesson cost (the
@@ -387,6 +388,7 @@ export default function StudentUsageModal(props: Target & { studentName: string;
         )}
         <p className="text-xs text-gray-400 mt-0.5">
           {t('detailPurchased', { date: fmtD(p.purchased_at) })}
+          {p.starts_at && ` · ${t('detailStarts', { date: fmtD(p.starts_at) })}`}
           {p.expires_at && ` · ${t('detailExpires', { date: fmtD(p.expires_at) })}`}
         </p>
         {onOpen && (
