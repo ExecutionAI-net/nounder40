@@ -829,6 +829,8 @@ class SchoolReportsPackagesView(APIView):
                 "id": str(p.id), "kind": "package", "student_id": str(p.student_id), "student_name": p.student.name,
                 "product": translated_names(p.package), "total": p.credits_total, "remaining": p.credits_remaining,
                 "started_at": p.purchased_at, "ends_at": p.expires_at, "status": p.status,
+                # Buy-ahead: the credit window opens later than the purchase.
+                "starts_at": p.starts_at,
                 "payment_method": p.payment_method,
                 "lesson_credit_cost": _cost_str(cost),
                 "assigned_by": assigned_by,
@@ -840,6 +842,7 @@ class SchoolReportsPackagesView(APIView):
                 "id": str(s.id), "kind": "subscription", "student_id": str(s.student_id), "student_name": s.student.name,
                 "product": translated_names(s.subscription_catalog), "total": s.access_total, "remaining": s.access_remaining,
                 "started_at": s.started_at, "ends_at": s.current_period_end, "status": s.status,
+                "starts_at": None,
                 "payment_method": None,
                 "lesson_credit_cost": None, "lessons_total": None, "lessons_remaining": None,
                 "assigned_by": None,
