@@ -451,7 +451,7 @@ function SchoolReportsPageInner() {
   }
 
   function handlePkSort(col: string) {
-    const key = col as 'student' | 'purchased' | 'expires'
+    const key = col as 'student' | 'purchased' | 'starts' | 'expires'
     if (pkSortCol === key) setPkSortDir(d => (d === 'asc' ? 'desc' : 'asc'))
     else { setPkSortCol(key); setPkSortDir(key === 'student' ? 'asc' : 'desc') }
   }
@@ -593,7 +593,7 @@ function SchoolReportsPageInner() {
   }
 
   // ── Tab Pacchetti e abbonamenti ──
-  type PkRow = { id: string; kind: 'package' | 'subscription'; student_id: string; student_name: string; product: TranslatedNames; total: number | null; remaining: number | null; started_at: string; ends_at: string | null; status: string; payment_method: string | null; lesson_credit_cost: string | null; lessons_total: number | null; lessons_remaining: number | null; assigned_by: Actor | null }
+  type PkRow = { id: string; kind: 'package' | 'subscription'; student_id: string; student_name: string; product: TranslatedNames; total: number | null; remaining: number | null; started_at: string; starts_at?: string | null; ends_at: string | null; status: string; payment_method: string | null; lesson_credit_cost: string | null; lessons_total: number | null; lessons_remaining: number | null; assigned_by: Actor | null }
   const [pkRows, setPkRows] = useState<PkRow[] | null>(null)
   const [pkLoading, setPkLoading] = useState(false)
   const [pkFilterStudent, setPkFilterStudent] = useState<string[]>(() => {
@@ -607,7 +607,9 @@ function SchoolReportsPageInner() {
   const [pkFilterTo, setPkFilterTo] = useState('')
   const [pkFilterExpFrom, setPkFilterExpFrom] = useState('')  // expiry day
   const [pkFilterExpTo, setPkFilterExpTo] = useState('')
-  const [pkSortCol, setPkSortCol] = useState<'student' | 'purchased' | 'expires'>('purchased')
+  const [pkFilterStartFrom, setPkFilterStartFrom] = useState('')  // decorrenza (starts_at, else purchase)
+  const [pkFilterStartTo, setPkFilterStartTo] = useState('')
+  const [pkSortCol, setPkSortCol] = useState<'student' | 'purchased' | 'starts' | 'expires'>('purchased')
   const [pkSortDir, setPkSortDir] = useState<SortDir>('desc')
   // The usage modal for ONE package: Bookings (click on the Source cell) and
   // Packages (click on the row) open the same component as Students, but in
@@ -1872,10 +1874,17 @@ function SchoolReportsPageInner() {
             const statuses = [...new Set(rows.map(r => r.status))]
             const statusLabel = (st: string) => t(st === 'active' ? 'pkStatusActive' : st === 'expired' ? 'pkStatusExpired' : st === 'exhausted' ? 'pkStatusExhausted' : st === 'deleted' ? 'pkStatusDeleted' : st === 'suspended' ? 'pkStatusSuspended' : st === 'grace_period' ? 'pkStatusGrace' : 'pkStatusCancelled')
             const pkDir = pkSortDir === 'asc' ? 1 : -1
+            // Decorrenza: buy-ahead start when there is one, else the purchase
+            const pkStart = (r: PkRow) => r.starts_at ?? r.started_at
             const filtered = rows.filter(r => {
               const bought = localDay(r.started_at)
               if (pkFilterFrom && bought < pkFilterFrom) return false
               if (pkFilterTo && bought > pkFilterTo) return false
+              if (pkFilterStartFrom || pkFilterStartTo) {
+                const starts = localDay(pkStart(r))
+                if (pkFilterStartFrom && starts < pkFilterStartFrom) return false
+                if (pkFilterStartTo && starts > pkFilterStartTo) return false
+              }
               if (pkFilterExpFrom || pkFilterExpTo) {
                 if (!r.ends_at) return false  // no expiry: never inside an expiry range
                 const ends = localDay(r.ends_at)
@@ -1890,9 +1899,10 @@ function SchoolReportsPageInner() {
             }).sort((a, b) => {
               if (pkSortCol === 'student') return a.student_name.localeCompare(b.student_name) * pkDir
               if (pkSortCol === 'expires') return (a.ends_at ?? '').localeCompare(b.ends_at ?? '') * pkDir
+              if (pkSortCol === 'starts') return (Date.parse(pkStart(a)) - Date.parse(pkStart(b))) * pkDir
               return (Date.parse(a.started_at) - Date.parse(b.started_at)) * pkDir
             })
-            const pkHasFilters = Boolean(pkFilterFrom || pkFilterTo || pkFilterExpFrom || pkFilterExpTo) || pkFilterStudent.length > 0 || pkFilterProduct.length > 0
+            const pkHasFilters = Boolean(pkFilterFrom || pkFilterTo || pkFilterStartFrom || pkFilterStartTo || pkFilterExpFrom || pkFilterExpTo) || pkFilterStudent.length > 0 || pkFilterProduct.length > 0
               || pkFilterKind.length > 0 || pkFilterStatus.length > 0
             return (
               <div className="space-y-4">
@@ -1906,6 +1916,14 @@ function SchoolReportsPageInner() {
                     <div>
                       <p className="text-xs text-gray-500 mb-1">{t('filterPurchasedTo')}</p>
                       <input type="date" value={pkFilterTo} onChange={e => setPkFilterTo(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500 mb-1">{t('filterStartsFrom')}</p>
+                      <input type="date" value={pkFilterStartFrom} onChange={e => setPkFilterStartFrom(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500 mb-1">{t('filterStartsTo')}</p>
+                      <input type="date" value={pkFilterStartTo} onChange={e => setPkFilterStartTo(e.target.value)} className={inputCls} />
                     </div>
                     <div>
                       <p className="text-xs text-gray-500 mb-1">{t('filterExpiresFrom')}</p>
@@ -1937,7 +1955,7 @@ function SchoolReportsPageInner() {
                     </div>
                     {pkHasFilters && (
                       <button
-                        onClick={() => { setPkFilterFrom(''); setPkFilterTo(''); setPkFilterExpFrom(''); setPkFilterExpTo(''); setPkFilterStudent([]); setPkFilterProduct([]); setPkFilterKind([]); setPkFilterStatus([]) }}
+                        onClick={() => { setPkFilterFrom(''); setPkFilterTo(''); setPkFilterStartFrom(''); setPkFilterStartTo(''); setPkFilterExpFrom(''); setPkFilterExpTo(''); setPkFilterStudent([]); setPkFilterProduct([]); setPkFilterKind([]); setPkFilterStatus([]) }}
                         className="px-3 py-1.5 text-xs text-gray-400 hover:text-gray-600 border border-gray-200 rounded-lg"
                       >
                         {t('clearFilters')}
@@ -1962,6 +1980,7 @@ function SchoolReportsPageInner() {
                             <th key={h} className="text-left px-4 py-3 text-xs text-gray-400 font-medium uppercase tracking-wide whitespace-nowrap">{h}</th>
                           ))}
                           <SortTh label={t('colPurchased')} col="purchased" sortCol={pkSortCol} sortDir={pkSortDir} onSort={handlePkSort} />
+                          <SortTh label={t('colStarts')} col="starts" sortCol={pkSortCol} sortDir={pkSortDir} onSort={handlePkSort} />
                           <SortTh label={t('colExpiry')} col="expires" sortCol={pkSortCol} sortDir={pkSortDir} onSort={handlePkSort} />
                           <th className="text-left px-4 py-3 text-xs text-gray-400 font-medium uppercase tracking-wide whitespace-nowrap">{t('colStatus2')}</th>
                           <th className="text-left px-4 py-3 text-xs text-gray-400 font-medium uppercase tracking-wide whitespace-nowrap">{t('colAssignedBy')}</th>
@@ -1996,6 +2015,8 @@ function SchoolReportsPageInner() {
                                 )}
                               </td>
                               <td className="px-4 py-3 text-xs text-gray-500 whitespace-nowrap">{fmtDay(r.started_at)}</td>
+                              {/* Decorrenza: differita (buy-ahead) in evidenza, altrimenti coincide con l'acquisto */}
+                              <td className={`px-4 py-3 text-xs whitespace-nowrap ${r.starts_at ? 'text-amber-700 font-medium' : 'text-gray-500'}`}>{fmtDay(pkStart(r))}</td>
                               <td className="px-4 py-3 text-xs text-gray-500 whitespace-nowrap">{r.ends_at ? fmtDay(r.ends_at) : '—'}</td>
                               <td className="px-4 py-3">
                                 <span className={`text-xs px-2 py-0.5 rounded-full ${r.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
