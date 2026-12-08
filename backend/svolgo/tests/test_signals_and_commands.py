@@ -48,6 +48,15 @@ def test_a_delete_is_queued_as_a_removal(graph, django_capture_on_commit_callbac
     delay.assert_any_call("student_document", pk)
 
 
+@override_settings(**ON)
+def test_rows_left_without_their_school_are_sent_again(graph, django_capture_on_commit_callbacks):
+    # Student.school is SET_NULL: Django blanks it with an UPDATE, no signal.
+    with patch("svolgo.tasks.push_record_task.delay") as push, patch("svolgo.tasks.remove_record_task.delay"):
+        with django_capture_on_commit_callbacks(execute=True):
+            graph["school"].delete()
+    push.assert_any_call("student", str(graph["student"].pk))
+
+
 @override_settings(**{**ON, "SVOLGO_BASE_URL": "https://danzaclassica.svolgo.ai"})
 def test_commands_refuse_a_production_office():
     with pytest.raises(CommandError, match="not a development office"):

@@ -25,7 +25,18 @@ subscription engine, file bytes.
 - `models.py` — `SyncState`, the ledger: office name, payload hash, last error
   (admin: *Svolgo CRM sync → Sync states*).
 - `signals.py` / `tasks.py` — a save or delete is queued after commit; a
-  nightly reconcile (02:30 UTC) sends whatever differs from the ledger.
+  nightly reconcile (02:30 UTC) sends whatever differs from the ledger, then
+  removes from the office whatever was deleted here.
+
+## Deletions
+
+A record deleted here is deleted in the office: our module rows, the
+school's Organization and the person's Contact. A Contact that is still our
+person in another role (a student who also teaches) stays, with the removed
+role's `danza_*` fields blanked. Rows that outlive a deleted one with their
+link set to NULL here are sent again first, so their old link does not block
+the removal. A removal the office refuses (e.g. a Deal of the office still
+links the Contact) stays in the ledger with its reason and is retried nightly.
 
 ## Configuration
 
@@ -43,5 +54,6 @@ workflow (develop only).
 1. `svolgo_check` — the key works, the time zones agree.
 2. `svolgo_setup_schema` → `--execute` — modules and fields.
 3. `svolgo_backfill` (counts) → `--execute` — all history, oldest first,
-   dependencies first. Re-runnable: unchanged records are skipped.
+   dependencies first; then removes what was deleted here since the last
+   run. Re-runnable: unchanged records are skipped.
 4. Set `SVOLGO_SYNC_ENABLED=true` and redeploy — from then on changes flow live.

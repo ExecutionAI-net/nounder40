@@ -156,6 +156,9 @@ class Spec:
     # Contacts only: the field that carries our id, and the role flag.
     id_field: str = ""
     role_flag: str = ""
+    # Contacts only: the danza_* fields this role alone fills. When the person
+    # stays in the other role, these are blanked instead of the Contact going.
+    own_fields: tuple[str, ...] = ()
 
     @cached_property
     def model(self):
@@ -238,7 +241,6 @@ ORGANIZATION_FIELDS = FieldSet(
         Field(f"{P}country", "Data", "Country"),
         Field(f"{P}vat_number", "Data", "VAT number"),
         Field(f"{P}active", "Check", "Active on Danza", in_standard_filter=True),
-        Field(f"{P}removed", "Check", "Removed from Danza"),
         Field(f"{P}language", "Data", "Language"),
         Field(f"{P}timezone", "Data", "Time zone"),
         Field(f"{P}platform_fee", "Float", "Platform fee %"),
@@ -266,7 +268,6 @@ def _school(obj, links):
         f"{P}country": obj.country,
         f"{P}vat_number": obj.vat_number,
         f"{P}active": flag(obj.active),
-        f"{P}removed": 0,
         f"{P}language": obj.language,
         f"{P}timezone": obj.timezone,
         f"{P}platform_fee": num(obj.platform_fee_percentage),
@@ -893,10 +894,13 @@ def _build_specs() -> list[Spec]:
     return [
         Spec("school", "schools.School", ORGANIZATION, "organization", _school),
         Spec("teacher", "teachers.Teacher", CONTACT, "contact", _teacher,
-             id_field=f"{P}teacher_id", role_flag=f"{P}is_teacher"),
+             id_field=f"{P}teacher_id", role_flag=f"{P}is_teacher",
+             own_fields=(f"{P}teacher_bio",)),
         Spec("student", "students.Student", CONTACT, "contact", _student,
              deps=lambda o: _nonnull(o.school), select_related=("school",),
-             id_field=f"{P}student_id", role_flag=f"{P}is_student"),
+             id_field=f"{P}student_id", role_flag=f"{P}is_student",
+             own_fields=(f"{P}home_school", f"{P}birth_date", f"{P}postal_code", f"{P}city", f"{P}province",
+                         f"{P}country", f"{P}language", f"{P}badge", f"{P}registered_at")),
         Spec("school_location", "schools.SchoolLocation", "School Location", "module", _location,
              deps=lambda o: [o.school], select_related=("school",),
              module=m(LOCATION_FIELDS, "School Location", "A school's venue (Danza Classica).")),

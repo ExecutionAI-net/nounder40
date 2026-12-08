@@ -133,9 +133,11 @@ class FakeOffice:
         if name not in self.store.get(doctype, {}):
             return False
         for other_type, docs in self.store.items():
-            if other_type in ("DocType", "Custom Field") or other_type not in self.store["DocType"]:
+            if other_type in ("DocType", "Custom Field"):
                 continue
-            links = [f["fieldname"] for f in self.store["DocType"][other_type]["fields"]
+            if other_type not in self.store["DocType"] and other_type not in BASE_FIELDS:
+                continue
+            links = [fieldname for fieldname, f in self._fields(other_type).items()
                      if f.get("fieldtype") == "Link" and f.get("options") == doctype]
             if any(doc.get(f) == name for doc in docs.values() for f in links):
                 raise ValidationFailed(f"Cannot delete: {name} is linked with {other_type}", status=417,
