@@ -1,0 +1,164 @@
+name: Ops - Svolgo CRM sync
+
+# Runs ONE of the svolgo_* management commands on the instance, by hand
+# (backend/svolgo/). Same shape as ops-audit-memberships.yml: SSM into the
+# EC2 host, `docker compose exec` into the running django container.
+#
+# On purpose:
+# - `production` needs the word "production" typed in `confirm`. Only then
+#   are the commands given --allow-production; without that flag they refuse
+#   any Svolgo office that is not a development one. Dev and prod live on the
+#   same instance: the environment's own variables pick the directory, the
+#   compose file and so the database.
+# - no free-form command: the action is a fixed list, and the two free inputs
+#   are validated before they reach a shell.
+#
+# Order of a first run: check → schema (plan) → schema-apply → backfill (count)
+# → backfill-apply → backfill-log until it says "Done."
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment"
+        type: choice
+        options: [develop, production]
+        default: develop
+      confirm:
+        description: "production only: type the word production"
+        type: string
+        default: ""
+      action:
+        description: "What to run"
+        type: choice
+        options:
+          - check
+          - schema
+          - schema-apply
+          - backfill
+          - backfill-apply
+          - backfill-log
+        default: check
+      only:
+        description: "backfill: limit to these record types, space-separated (e.g. 'school student booking'). Empty = all."
+        type: string
+        default: ""
+      limit:
+        description: "backfill: at most N records per type (a trial run). Empty = no limit."
+        type: string
+        default: ""
+
+concurrency:
+  # Same group as the deploy: same database, same containers.
+  group: nounder40-ec2-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  svolgo:
+    name: svolgo ${{ inputs.action }} (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 20
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      EC2_DEPLOY_DIR: ${{ vars.EC2_DEPLOY_DIR }}
+      COMPOSE_FILE: ${{ vars.COMPOSE_FILE }}
+      ACTION: ${{ inputs.action }}
+      TARGET_ENV: ${{ inputs.environment }}
+      CONFIRM: ${{ inputs.confirm }}
+      ONLY: ${{ inputs.only }}
+      LIMIT: ${{ inputs.limit }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check the target
+        shell: bash
+        run: |
+          case "$TARGET_ENV" in
+            develop) ;;
+            production)
+              if [ "$CONFIRM" != "production" ]; then
+                echo "Production needs the word 'production' in the confirm input." >&2
+                exit 1
+              fi ;;
+            *) echo "Unknown environment: $TARGET_ENV" >&2; exit 1 ;;
+          esac
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          role-session-name: nounder40-svolgo-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Run through SSM
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The two free inputs reach a shell: letters, digits, underscore and
+          # spaces only.
+          if ! [[ "$ONLY" =~ ^[a-z_\ ]*$ ]]; then echo "Invalid 'only': $ONLY" >&2; exit 1; fi
+          if ! [[ "$LIMIT" =~ ^[0-9]*$ ]]; then echo "Invalid 'limit': $LIMIT" >&2; exit 1; fi
+          EXTRA=''
+          # The commands refuse a non-dev Svolgo office unless told otherwise.
+          TARGET=''
+          if [ "$TARGET_ENV" = "production" ]; then TARGET=' --allow-production'; fi
+          if [ -n "$ONLY" ]; then EXTRA="$EXTRA --only $ONLY"; fi
+          if [ -n "$LIMIT" ]; then EXTRA="$EXTRA --limit $LIMIT"; fi
+
+          LOG=/tmp/svolgo_backfill.log
+          WAIT_SECONDS=600
+          case "$ACTION" in
+            check)          CMD="python manage.py svolgo_check$TARGET" ;;
+            schema)         CMD="python manage.py svolgo_setup_schema$TARGET" ;;
+            schema-apply)   CMD="python manage.py svolgo_setup_schema --execute$TARGET" ;;
+            backfill)       CMD="python manage.py svolgo_backfill$EXTRA$TARGET" ;;
+            # The full history can take far longer than a workflow should wait:
+            # it runs detached inside the container and writes its log there.
+            backfill-apply) CMD="sh -c 'nohup python -u manage.py svolgo_backfill --execute$EXTRA$TARGET > $LOG 2>&1 &'"
+                            WAIT_SECONDS=60 ;;
+            backfill-log)   CMD="sh -c 'tail -n 80 $LOG 2>/dev/null || echo no backfill log yet'" ;;
+            *) echo "Unknown action $ACTION" >&2; exit 1 ;;
+          esac
+
+          # BACKEND_IMAGE/FRONTEND_IMAGE only satisfy compose's interpolation:
+          # `exec` enters a running container and uses no image.
+          REMOTE="cd '${EC2_DEPLOY_DIR}' && BACKEND_IMAGE=unused FRONTEND_IMAGE=unused docker compose -f '${COMPOSE_FILE}' --env-file .env.prod exec -T django ${CMD}"
+
+          COMMAND_ID=$(aws ssm send-command \
+            --region "$AWS_REGION" \
+            --document-name AWS-RunShellScript \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --parameters "$(jq -nc --arg c "$REMOTE" --arg t "$WAIT_SECONDS" '{commands: [$c], executionTimeout: [$t]}')" \
+            --timeout-seconds 120 \
+            --comment "svolgo ${ACTION} (${GITHUB_RUN_ID})" \
+            --query Command.CommandId --output text)
+          echo "SSM command: $COMMAND_ID"
+
+          for _ in $(seq 1 $((WAIT_SECONDS / 5 + 6))); do
+            sleep 5
+            OUT=$(aws ssm get-command-invocation \
+              --region "$AWS_REGION" --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" --output json 2>/dev/null || true)
+            case "$(jq -r '.Status // "Pending"' <<<"$OUT")" in
+              Success)
+                jq -r '.StandardOutputContent // ""' <<<"$OUT"
+                if [ "$ACTION" = "backfill-apply" ]; then
+                  echo "Backfill started in the background. Run the 'backfill-log' action to follow it."
+                fi
+                exit 0 ;;
+              InProgress|Pending|Delayed) ;;
+              *)
+                jq -r '.StandardOutputContent // ""' <<<"$OUT"
+                jq -r '.StandardErrorContent // ""' <<<"$OUT" >&2
+                exit 1 ;;
+            esac
+          done
+          echo "Timeout: the command did not finish in time" >&2
+          exit 1
