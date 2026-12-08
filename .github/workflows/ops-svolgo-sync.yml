@@ -5,9 +5,11 @@ name: Ops - Svolgo CRM sync
 # EC2 host, `docker compose exec` into the running django container.
 #
 # On purpose:
-# - only the `develop` environment is offered. Production is a separate,
-#   explicit decision: add it to the choice list in its own PR when the time
-#   comes (the commands also refuse a non-dev Svolgo office on their own).
+# - `production` needs the word "production" typed in `confirm`. Only then
+#   are the commands given --allow-production; without that flag they refuse
+#   any Svolgo office that is not a development one. Dev and prod live on the
+#   same instance: the environment's own variables pick the directory, the
+#   compose file and so the database.
 # - no free-form command: the action is a fixed list, and the two free inputs
 #   are validated before they reach a shell.
 #
@@ -20,8 +22,12 @@ on:
       environment:
         description: "Environment"
         type: choice
-        options: [develop]
+        options: [develop, production]
         default: develop
+      confirm:
+        description: "production only: type the word production"
+        type: string
+        default: ""
       action:
         description: "What to run"
         type: choice
@@ -62,19 +68,26 @@ jobs:
       EC2_DEPLOY_DIR: ${{ vars.EC2_DEPLOY_DIR }}
       COMPOSE_FILE: ${{ vars.COMPOSE_FILE }}
       ACTION: ${{ inputs.action }}
+      TARGET_ENV: ${{ inputs.environment }}
+      CONFIRM: ${{ inputs.confirm }}
       ONLY: ${{ inputs.only }}
       LIMIT: ${{ inputs.limit }}
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Refuse anything but develop
+      - name: Check the target
         shell: bash
         run: |
-          if [ "${{ inputs.environment }}" != "develop" ]; then
-            echo "Only develop is allowed by this workflow." >&2
-            exit 1
-          fi
+          case "$TARGET_ENV" in
+            develop) ;;
+            production)
+              if [ "$CONFIRM" != "production" ]; then
+                echo "Production needs the word 'production' in the confirm input." >&2
+                exit 1
+              fi ;;
+            *) echo "Unknown environment: $TARGET_ENV" >&2; exit 1 ;;
+          esac
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6
@@ -93,19 +106,22 @@ jobs:
           if ! [[ "$ONLY" =~ ^[a-z_\ ]*$ ]]; then echo "Invalid 'only': $ONLY" >&2; exit 1; fi
           if ! [[ "$LIMIT" =~ ^[0-9]*$ ]]; then echo "Invalid 'limit': $LIMIT" >&2; exit 1; fi
           EXTRA=''
+          # The commands refuse a non-dev Svolgo office unless told otherwise.
+          TARGET=''
+          if [ "$TARGET_ENV" = "production" ]; then TARGET=' --allow-production'; fi
           if [ -n "$ONLY" ]; then EXTRA="$EXTRA --only $ONLY"; fi
           if [ -n "$LIMIT" ]; then EXTRA="$EXTRA --limit $LIMIT"; fi
 
           LOG=/tmp/svolgo_backfill.log
           WAIT_SECONDS=600
           case "$ACTION" in
-            check)          CMD="python manage.py svolgo_check" ;;
-            schema)         CMD="python manage.py svolgo_setup_schema" ;;
-            schema-apply)   CMD="python manage.py svolgo_setup_schema --execute" ;;
-            backfill)       CMD="python manage.py svolgo_backfill$EXTRA" ;;
+            check)          CMD="python manage.py svolgo_check$TARGET" ;;
+            schema)         CMD="python manage.py svolgo_setup_schema$TARGET" ;;
+            schema-apply)   CMD="python manage.py svolgo_setup_schema --execute$TARGET" ;;
+            backfill)       CMD="python manage.py svolgo_backfill$EXTRA$TARGET" ;;
             # The full history can take far longer than a workflow should wait:
             # it runs detached inside the container and writes its log there.
-            backfill-apply) CMD="sh -c 'nohup python manage.py svolgo_backfill --execute$EXTRA > $LOG 2>&1 &'"
+            backfill-apply) CMD="sh -c 'nohup python -u manage.py svolgo_backfill --execute$EXTRA$TARGET > $LOG 2>&1 &'"
                             WAIT_SECONDS=60 ;;
             backfill-log)   CMD="sh -c 'tail -n 80 $LOG 2>/dev/null || echo no backfill log yet'" ;;
             *) echo "Unknown action $ACTION" >&2; exit 1 ;;
