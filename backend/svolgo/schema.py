@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .client import SvolgoClient
 
@@ -151,6 +152,10 @@ class SchemaReport:
     updated_modules: list[str] = field(default_factory=list)
     created_fields: list[str] = field(default_factory=list)
     unchanged: list[str] = field(default_factory=list)
+    # Record types that already existed and gained a field in this run: what
+    # they were sent before was dropped by the office for that field, with no
+    # error, so their records must go up again (services.forget_sent).
+    grown: list[str] = field(default_factory=list)
 
     def lines(self) -> list[str]:
         out = []
@@ -185,7 +190,14 @@ def order_modules(modules: list[Module]) -> list[Module]:
     return ordered
 
 
-def ensure_schema(client: SvolgoClient, modules: list[Module], fieldsets: list[FieldSet], *, dry_run: bool) -> SchemaReport:
+def ensure_schema(
+    client: SvolgoClient, modules: list[Module], fieldsets: list[FieldSet], *, dry_run: bool,
+    on_grown: Callable[[str], None] | None = None,
+) -> SchemaReport:
+    """`on_grown(doctype)` is called as soon as the office has taken a new
+    field on a type it already had -- not at the end, with the report: a run
+    that stops later (a timeout on another module) has still grown this one,
+    and the next run will find nothing to add to it."""
     report = SchemaReport()
 
     # Fields on the CRM's own records first: our modules link to Contact and
@@ -196,14 +208,22 @@ def ensure_schema(client: SvolgoClient, modules: list[Module], fieldsets: list[F
             row["fieldname"]
             for row in client.list("Custom Field", filters=[["dt", "=", fieldset.doctype]], fields=["fieldname"], limit=500)
         }
-        for row in fieldset.custom_fields():
-            label = f"{fieldset.doctype}.{row['fieldname']}"
-            if row["fieldname"] in existing:
-                report.unchanged.append(label)
-                continue
-            report.created_fields.append(label)
-            if not dry_run:
-                client.insert("Custom Field", {"doctype": "Custom Field", **row})
+        grew = False
+        try:
+            for row in fieldset.custom_fields():
+                label = f"{fieldset.doctype}.{row['fieldname']}"
+                if row["fieldname"] in existing:
+                    report.unchanged.append(label)
+                    continue
+                report.created_fields.append(label)
+                if existing and fieldset.doctype not in report.grown:
+                    report.grown.append(fieldset.doctype)
+                if not dry_run:
+                    client.insert("Custom Field", {"doctype": "Custom Field", **row})
+                    grew = bool(existing)
+        finally:
+            if grew and on_grown:
+                on_grown(fieldset.doctype)
 
     for module in order_modules(modules):
         current = client.get("DocType", module.doctype)
@@ -220,8 +240,13 @@ def ensure_schema(client: SvolgoClient, modules: list[Module], fieldsets: list[F
         merged, changed = _merge_fields(current.get("fields") or [], module)
         if changed:
             report.updated_modules.append(f"{module.doctype} ({', '.join(changed)})")
+            grew = any(change.startswith("+") for change in changed)
+            if grew:
+                report.grown.append(module.doctype)
             if not dry_run:
                 client.update("DocType", module.doctype, {"fields": merged})
+                if grew and on_grown:
+                    on_grown(module.doctype)
         else:
             report.unchanged.append(module.doctype)
     return report

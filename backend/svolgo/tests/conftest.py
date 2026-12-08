@@ -16,6 +16,24 @@ def _uid():
     return uuid.uuid4().hex[:8]
 
 
+@pytest.fixture(autouse=True)
+def lesson_refresh(monkeypatch):
+    """No test reaches the real broker or the real cache: the delayed
+    "send this lesson again" (signals._queue_lesson_refresh) lands in this
+    mock, and its once-per-burst marker in a cache of the test's own."""
+    from unittest.mock import MagicMock
+
+    from django.core.cache.backends.locmem import LocMemCache
+
+    from svolgo import signals, tasks
+
+    own_cache = LocMemCache(f"svolgo-tests-{_uid()}", {})
+    monkeypatch.setattr(signals, "cache", own_cache)
+    queued = MagicMock()
+    monkeypatch.setattr(tasks.refresh_lesson_task, "apply_async", queued)
+    return queued
+
+
 @pytest.fixture
 def office():
     """A fake office that already holds our schema, as after svolgo_setup_schema."""

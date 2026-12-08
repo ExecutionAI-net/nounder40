@@ -169,6 +169,11 @@ class Spec:
     module: Module | None = None
     select_related: tuple[str, ...] = ()
     prefetch_related: tuple[str, ...] = ()
+    # What a payload needs that is not on the row or one join away (a lesson's
+    # figures): computed for a whole chunk before its payloads are built, so a
+    # bulk run does not pay it once per record. `build` must still work on a
+    # record that did not go through it (a single push).
+    prepare: Callable[[list], None] | None = None
     # Contacts only: the field that carries our id, and the role flag.
     id_field: str = ""
     role_flag: str = ""
@@ -519,16 +524,71 @@ def _lesson_fields():
         select("status", "Status", _choices("catalog.Lesson", "status"), in_standard_filter=True),
         Field("is_online", "Check", "Online"),
         Field("no_teacher", "Check", "No teacher"),
+        # The columns of Reports › Lessons, computed (svolgo/lesson_figures):
+        # the office does its accounts on these.
+        Field("room_cost", "Currency", "Room cost"),
+        Field("compensation_plan", "Link", "Compensation plan", "Compensation Plan"),
+        Field("compensation_fee", "Currency", "Compensation"),
+        Field("revenue", "Currency", "Revenue"),
+        Field("profit", "Currency", "Lesson profit"),
+        Field("revenue_incomplete", "Check", "Revenue incomplete (unlimited package)"),
+        Field("is_estimate", "Check", "Estimate (lesson still ahead)"),
+        Field("attended", "Int", "Attended"),
+        Field("no_shows", "Int", "No-shows"),
+        Field("cancelled_bookings", "Int", "Cancelled bookings"),
+        Field("booked_rate", "Percent", "% Filled"),
+        Field("attended_rate", "Percent", "% Attended"),
+        Field("no_show_rate", "Percent", "% No-show"),
+        Field("cancelled_rate", "Percent", "% Cancelled"),
+        Field("concurrent_set", "Data", "Counted with its concurrent lessons"),
     ]
 
 
+def pct(part: int | float, whole: int | float) -> float | None:
+    """The page's percentages (school/reports `pct`): none without a whole."""
+    return round(part / whole * 100, 1) if whole and whole > 0 else None
+
+
+def _lesson_figures(obj):
+    from .lesson_figures import figures_of
+
+    return figures_of(obj)
+
+
+def _prepare_lessons(lessons: list) -> None:
+    from .lesson_figures import prepare
+
+    prepare(lessons)
+
+
+def _lesson_deps(obj) -> list:
+    # The plan that pays the lesson may be the teacher's at this school, not a
+    # field of the lesson: it comes with the figures.
+    return _nonnull(obj.school, obj.teacher, obj.course, obj.lesson_type, obj.room, _lesson_figures(obj).plan)
+
+
 def _lesson(obj, links):
+    fig = _lesson_figures(obj)
+    booked = obj.current_bookings or 0
     return {
         "title": lesson_title(obj), "school": links.org(obj.school), "teacher": links.contact(obj.teacher),
         "course": links.record(obj.course), "lesson_type": links.record(obj.lesson_type),
         "room": links.record(obj.room), "lesson_date": d(obj.date), "start_time": t(obj.start_time),
         "end_time": t(obj.end_time), "max_capacity": obj.max_capacity, "current_bookings": obj.current_bookings,
         "status": obj.status, "is_online": flag(obj.is_online), "no_teacher": flag(obj.no_teacher),
+        "room_cost": num(fig.room_cost), "compensation_plan": links.record(fig.plan),
+        "compensation_fee": num(fig.compensation_fee), "revenue": num(fig.revenue), "profit": num(fig.profit),
+        "revenue_incomplete": flag(fig.revenue_incomplete), "is_estimate": flag(fig.is_estimate),
+        "attended": fig.attended, "no_shows": fig.no_shows, "cancelled_bookings": fig.cancelled_bookings,
+        # the page's four rates, on the same wholes
+        "booked_rate": pct(booked, obj.max_capacity or 0), "attended_rate": pct(fig.attended, booked),
+        "no_show_rate": pct(fig.no_shows, booked),
+        "cancelled_rate": pct(fig.cancelled_bookings, booked + fig.cancelled_bookings),
+        # a pinned set is paid once (fee on the lead, each room once): the
+        # same text on its lessons says which ones add up
+        "concurrent_set": (
+            f"{obj.date:%d/%m/%Y} {obj.start_time:%H:%M} · {person_name(obj.teacher)}" if fig.pinned_set else ""
+        ),
     }
 
 
@@ -955,10 +1015,10 @@ def _build_specs() -> list[Spec]:
              deps=lambda o: _nonnull(o.school, o.teacher, o.lesson_type, o.room, o.compensation_plan),
              select_related=("school", "teacher", "lesson_type", "room", "compensation_plan"),
              module=m(_course_fields(), "Course", "A course or special event (Danza Classica).")),
-        Spec("lesson", "catalog.Lesson", "Lesson", "module", _lesson,
-             deps=lambda o: _nonnull(o.school, o.teacher, o.course, o.lesson_type, o.room),
-             select_related=("school", "teacher", "course__lesson_type", "lesson_type", "room"),
-             module=m(_lesson_fields(), "Lesson", "One lesson on the calendar (Danza Classica).")),
+        Spec("lesson", "catalog.Lesson", "Lesson", "module", _lesson, deps=_lesson_deps,
+             select_related=("school", "teacher", "course__lesson_type", "lesson_type", "room", "compensation_plan"),
+             prepare=_prepare_lessons,
+             module=m(_lesson_fields(), "Lesson", "One lesson on the calendar, with its figures (Danza Classica).")),
         Spec("lesson_package", "catalog.Package", "Lesson Package", "module", _package,
              deps=lambda o: _nonnull(o.school), select_related=("school",),
              module=m(_package_fields(), "Lesson Package", "A package or subscription on sale (Danza Classica).")),

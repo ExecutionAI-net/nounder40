@@ -27,6 +27,52 @@ subscription engine, file bytes.
 - `signals.py` / `tasks.py` — a save or delete is queued after commit; a
   nightly reconcile (02:30 UTC) sends whatever differs from the ledger, then
   removes from the office whatever was deleted here.
+- `lesson_figures.py` — the computed figures of a Lesson (below).
+
+## A lesson's figures
+
+A `Lesson` also carries what Reports › Lessons shows for it and no table
+stores: room cost, compensation plan and fee, revenue, profit, attended /
+no-shows / cancelled bookings and the four rates. The office does its accounts
+on them, so they are computed by the page's own code
+(`commerce/lesson_figures.py`) — never a second copy of the rules.
+
+- **One record per lesson, sums that match the page.** A set of concurrent
+  lessons the school *pinned* (the class in the room and its Zoom stream) is
+  paid once: the fee is on the lead lesson and 0 on the others, each room is
+  charged to the first held lesson that uses it, and `concurrent_set` carries
+  the same text on all of them. A set that is not pinned stays as the payout
+  sees it, each lesson on its own.
+- **A cancelled lesson** has no room cost and no fee; a credit it kept
+  (burnt before it was called off, never given back) is its revenue and its
+  profit. So profit = revenue − room − compensation holds on every record.
+  (The page still *shows* the room on a cancelled row, and a revenue with no
+  profit.)
+- **A lesson still ahead** is an estimate on the bookings so far
+  (`is_estimate`), as on the page.
+- **When they are sent.** A booking, a roll call, a pin or a change on a
+  concurrent lesson (one moved to another time leaves a set and joins
+  another) queues the lesson once per burst, 30 s later
+  (`signals._queue_lesson_refresh`). A room's cost, a plan's fees, the plan a
+  teacher is on, a plan deleted or a package's price move them too, rarely,
+  and for every lesson that teacher ever gave: those arrive with the nightly
+  reconcile, which sends every lesson whose payload differs. Until then a
+  deleted plan stays in the office, its removal refused while lessons link
+  to it; the reconcile sends the lessons first, then removes it.
+- **In bulk** they are computed a chunk at a time (`Spec.prepare`), so a run
+  costs a fixed number of queries per 500 lessons, not some per lesson.
+
+## Adding a field to a type the office already has
+
+The office drops a field it does not have **without an error**, and the ledger
+then records the record as sent. So, after the deploy that adds the field here:
+
+1. **Ops - Svolgo CRM sync → `schema`**, then **`schema-apply`**: adds the
+   field in the office and, as soon as a type has it, blanks the ledger's
+   hash of every record of that type, so nothing sent in between stays wrong
+   (also when the run stops on a later type: run it again).
+2. **`backfill-apply`** with `only` = that type (e.g. `lesson`), or wait for
+   the nightly reconcile: the records go up again, updated in place.
 
 ## Deletions
 
