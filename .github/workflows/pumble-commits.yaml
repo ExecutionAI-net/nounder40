@@ -7,7 +7,7 @@ name: Pumble Commit Notifications
 # and carries the bot's name and icon: nothing of that is set here.
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, chore/pumble-notifications]  # TEMP: test, removed before merge
   workflow_dispatch:
 
 jobs:
