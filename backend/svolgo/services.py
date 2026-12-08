@@ -13,7 +13,8 @@ record carries our id:
   the office already had becomes the same Contact instead of a duplicate.
 
 What is sent is always the whole record as it is now, never a diff; a record
-whose payload hash is unchanged is not sent at all.
+whose payload hash is unchanged is not sent at all. A record deleted here is
+deleted in the office too (`remove`, `remove_orphans`).
 """
 
 from __future__ import annotations
@@ -75,12 +76,13 @@ class SpecStats:
     created: int = 0
     updated: int = 0
     unchanged: int = 0
+    removed: int = 0
     failed: int = 0
     errors: list[str] = field(default_factory=list)
 
     def line(self) -> str:
         return (f"{self.key:<22} +{self.created:<6} ~{self.updated:<6} ={self.unchanged:<6} "
-                f"!{self.failed}")
+                f"-{self.removed:<6} !{self.failed}")
 
 
 class Syncer:
@@ -157,11 +159,7 @@ class Syncer:
         try:
             name, outcome = self._write(spec, obj, payload, state)
         except SvolgoError as exc:
-            state.last_error = str(exc)[:4000]
-            state.error_at = timezone.now()
-            state.attempts += 1
-            state.updated_at = timezone.now()
-            state.save(update_fields=["last_error", "error_at", "attempts", "updated_at"])
+            self._record_error(state, exc)
             raise
         self._mark_synced(state, name, digest)
         return outcome
@@ -211,7 +209,12 @@ class Syncer:
         if current is None:
             found = self.client.find_one(CONTACT, [[spec.id_field, "=", data[spec.id_field]]])
             if found is None and email:
-                found = self.client.find_one(CONTACT, [["email_id", "=", email]])
+                found = self.client.find_one(CONTACT, [["email_id", "=", email]], fields=["name", spec.id_field])
+                # Student.email is not unique (siblings on a parent's
+                # address): a Contact that is already another person of ours
+                # in this role is not this one.
+                if found is not None and found.get(spec.id_field) not in (None, "", data[spec.id_field]):
+                    found = None
             if found is not None:
                 current = self.client.get(CONTACT, found["name"])
 
@@ -254,34 +257,118 @@ class Syncer:
 
     # -------------------------------------------------------------- remove
     def remove(self, spec_key: str, object_id: str) -> str:
-        """The record is gone here. Our modules' rows are deleted in the
-        office; a Contact or Organization is kept (it is the office's history
-        too) and only marked as no longer coming from us."""
+        """The record is gone here, so it goes from the office too. Returns
+        "deleted", "absent" (the office no longer had it) or "unlinked" (a
+        Contact that is still our person in another role keeps living, with
+        this role's fields blanked).
+
+        The ledger row is dropped only once the office has let go: a refusal
+        (typically a row still linked from another one) is recorded on it,
+        and the nightly orphan pass tries again."""
         state = SyncState.objects.filter(spec_key=spec_key, object_id=str(object_id)).first()
         if state is None or not state.svolgo_name:
             if state is not None:
                 state.delete()
             return "absent"
         spec = spec_by_key(spec_key)
-        if spec.kind == "module":
-            self.client.delete(spec.target, state.svolgo_name)
-            outcome = "deleted"
-        elif spec.kind == "contact":
-            try:
-                self.client.update(CONTACT, state.svolgo_name, {spec.role_flag: 0})
-            except NotFound:
-                pass
-            outcome = "unflagged"
-        else:
-            try:
-                self.client.update(ORGANIZATION, state.svolgo_name,
-                                   {f"{FIELD_PREFIX}removed": 1, f"{FIELD_PREFIX}active": 0})
-            except NotFound:
-                pass
-            outcome = "unflagged"
+        try:
+            if spec.kind == "module":
+                outcome = "deleted" if self.client.delete(spec.target, state.svolgo_name) else "absent"
+            elif spec.kind == "contact":
+                outcome = self._remove_contact(spec, state.svolgo_name)
+            else:
+                outcome = self._remove_organization(state.svolgo_name)
+        except SvolgoError as exc:
+            self._record_error(state, exc)
+            raise
         self._names.pop((spec_key, str(object_id)), None)
         state.delete()
         return outcome
+
+    def _remove_contact(self, spec: Spec, name: str) -> str:
+        current = self.client.get(CONTACT, name)
+        if current is None:
+            return "absent"
+        # One person can be a teacher and a student here: while another role
+        # of ours still holds the Contact, only this role leaves it.
+        if any(other.kind == "contact" and other.key != spec.key and current.get(other.id_field)
+               for other in specs()):
+            blank = {f: None for f in (spec.id_field, *spec.own_fields)}
+            blank[spec.role_flag] = 0
+            self.client.update(CONTACT, name, blank)
+            return "unlinked"
+        return "deleted" if self.client.delete(CONTACT, name) else "absent"
+
+    def _remove_organization(self, name: str) -> str:
+        # Student.school is SET_NULL: no signal tells the students' Contacts
+        # that their school is gone, and their link would block the delete.
+        home = f"{FIELD_PREFIX}home_school"
+        while True:
+            linked = self.client.list(CONTACT, filters=[[home, "=", name]], fields=["name"], limit=200)
+            if not linked:
+                break
+            for row in linked:
+                self.client.update(CONTACT, row["name"], {home: None})
+        return "deleted" if self.client.delete(ORGANIZATION, name) else "absent"
+
+    def _record_error(self, state: SyncState, exc: Exception) -> None:
+        now = timezone.now()
+        state.last_error = str(exc)[:4000]
+        state.error_at = now
+        state.attempts += 1
+        state.updated_at = now
+        state.save(update_fields=["last_error", "error_at", "attempts", "updated_at"])
+
+    def reconcile(
+        self,
+        keys: Iterable[str] | None = None,
+        *,
+        bulk: bool = True,
+        limit: int | None = None,
+        on_progress: Callable[[SpecStats], None] | None = None,
+    ) -> list[SpecStats]:
+        """Bring the office in line with this database: send what is new or
+        changed, then remove what is gone. In that order: a row that outlived
+        a deleted one (its link set to NULL here) must lose that link in the
+        office before the deleted one can go."""
+        keys = list(keys) if keys else None
+        results = self.sync_specs(keys, bulk=bulk, limit=limit, on_progress=on_progress)
+        for stats in self.remove_orphans(keys):
+            if stats.removed or stats.failed:
+                results.append(stats)
+                if on_progress:
+                    on_progress(stats)
+        return results
+
+    def remove_orphans(self, keys: Iterable[str] | None = None) -> list[SpecStats]:
+        """Remove from the office every record the ledger holds whose source
+        is gone here: deleted while live sync was off, a removal that ran out
+        of retries, or a delete no signal saw. Dependants first, so a link
+        never blocks its target. In a dry run, only counts."""
+        wanted = set(keys) if keys else None
+        results = []
+        for spec in reversed(specs()):
+            if wanted is not None and spec.key not in wanted:
+                continue
+            stats = SpecStats(spec.key)
+            known = SyncState.objects.filter(spec_key=spec.key).values_list("object_id", flat=True)
+            alive = {str(pk) for pk in spec.model._default_manager.values_list("pk", flat=True)}
+            for object_id in [o for o in known.iterator(chunk_size=2000) if o not in alive]:
+                if self.dry_run:
+                    stats.removed += 1
+                    continue
+                try:
+                    self.remove(spec.key, object_id)
+                    stats.removed += 1
+                except SYSTEMIC:
+                    raise
+                except Exception as exc:  # e.g. the office still links to it
+                    stats.failed += 1
+                    if len(stats.errors) < 20:
+                        stats.errors.append(f"{spec.key}:{object_id}: {exc}")
+                    logger.warning("svolgo: remove %s:%s failed: %s", spec.key, object_id, exc)
+            results.append(stats)
+        return results
 
     # ----------------------------------------------------------- bulk runs
     def sync_specs(

@@ -101,6 +101,23 @@ def test_an_existing_office_contact_is_reused_by_email(office, graph):
     assert emails == {"old@example.com": 0, graph["student"].email.lower(): 1}
 
 
+def test_siblings_sharing_an_email_stay_two_contacts(office, graph):
+    from django.contrib.auth import get_user_model
+
+    from students.models import Student
+
+    first = graph["student"]
+    user = get_user_model().objects.create_user(email="sibling@example.com", password="x")
+    sibling = Student.objects.create(user=user, first_name="Bea", last_name="Bianchi", email=first.email,
+                                     school=graph["school"])
+    _load(office, keys=["school", "student"])
+
+    by_id = {c.get("danza_student_id"): c for c in office.store[CONTACT].values()}
+    assert set(by_id) == {str(first.pk), str(sibling.pk)}
+    assert by_id[str(first.pk)]["first_name"] == "Anna"
+    assert by_id[str(sibling.pk)]["first_name"] == "Bea"
+
+
 def test_an_existing_organization_with_the_same_name_is_claimed(office, graph):
     office.insert(ORGANIZATION, {"organization_name": "Danza Milano"})
     _load(office, keys=["school"])
@@ -169,8 +186,70 @@ def test_removing_a_module_row_deletes_it_after_its_dependants(office, graph):
     assert not SyncState.objects.filter(spec_key="lesson", object_id=lesson_id).exists()
 
 
-def test_removing_a_student_keeps_the_contact_and_clears_the_flag(office, graph):
+def test_a_refused_removal_keeps_its_ledger_row_with_the_reason(office, graph):
+    from svolgo.client import ValidationFailed
+
     _load(office)
-    name = SyncState.objects.get(spec_key="student", object_id=str(graph["student"].pk)).svolgo_name
-    assert Syncer(office).remove("student", str(graph["student"].pk)) == "unflagged"
-    assert office.store[CONTACT][name]["danza_is_student"] == 0
+    lesson_id = str(graph["lesson"].pk)
+    with pytest.raises(ValidationFailed):
+        Syncer(office).remove("lesson", lesson_id)
+    state = SyncState.objects.get(spec_key="lesson", object_id=lesson_id)
+    assert state.svolgo_name == lesson_id and state.last_error and state.attempts == 1
+
+
+def test_a_deleted_student_leaves_the_office_with_everything_of_theirs(office, graph):
+    _load(office)
+    student_id = str(graph["student"].pk)
+    name = SyncState.objects.get(spec_key="student", object_id=student_id).svolgo_name
+    graph["student"].delete()  # cascades here: enrollment, packages, bookings …
+
+    results = Syncer(office).reconcile()
+
+    assert not [e for r in results for e in r.errors]
+    assert name not in office.store[CONTACT]
+    assert office.count("Enrollment") == 0 and office.count("Booking") == 0
+    assert not SyncState.objects.filter(spec_key="student", object_id=student_id).exists()
+    assert str(graph["teacher"].pk) in {c.get("danza_teacher_id") for c in office.store[CONTACT].values()}
+
+
+def test_a_person_still_teaching_keeps_the_contact_without_the_student_role(office, graph):
+    teacher = graph["teacher"]
+    teacher.email = graph["student"].email
+    teacher.save()
+    _load(office)
+    assert office.count(CONTACT) == 1
+    name = next(iter(office.store[CONTACT]))
+
+    graph["student"].delete()
+
+    results = Syncer(office).reconcile()
+
+    assert not [e for r in results for e in r.errors]
+    assert list(office.store[CONTACT]) == [name]
+    contact = office.store[CONTACT][name]
+    assert contact["danza_teacher_id"] == str(teacher.pk) and contact["danza_is_teacher"] == 1
+    assert contact["danza_student_id"] is None and contact["danza_is_student"] == 0
+    assert contact["danza_home_school"] is None and contact["danza_birth_date"] is None
+
+
+def test_a_deleted_school_leaves_the_office(office, graph):
+    _load(office)
+    org = SyncState.objects.get(spec_key="school", object_id=str(graph["school"].pk)).svolgo_name
+    graph["school"].delete()  # the student stays, without a school (SET_NULL, no signal)
+
+    results = Syncer(office).reconcile()
+
+    assert not [e for r in results for e in r.errors]
+    assert org not in office.store[ORGANIZATION]
+    student = office.store[CONTACT][SyncState.objects.get(spec_key="student").svolgo_name]
+    assert student["danza_home_school"] is None
+
+
+def test_orphans_are_only_counted_in_a_dry_run(office, graph):
+    _load(office)
+    graph["booking"].delete()
+    office.calls.clear()
+    results = Syncer(None, dry_run=True).remove_orphans()
+    assert office.writes() == []
+    assert {r.key: r.removed for r in results}["booking"] == 1
+    assert SyncState.objects.filter(spec_key="booking").exists()

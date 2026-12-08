@@ -87,13 +87,14 @@ def remove_record_task(self, spec_key: str, object_id: str):
 @shared_task(ignore_result=True)
 def reconcile_task():
     """Nightly: compare every record with what the office was last sent and
-    send what differs. Catches what no signal saw (`QuerySet.update`, a worker
-    that was down, a refusal since fixed)."""
+    send what differs, then remove from the office what is gone here. Catches
+    what no signal saw (`QuerySet.update`, a worker that was down, a refusal
+    since fixed, a removal that ran out of retries)."""
     if not is_enabled():
         return
     try:
         with _lock("reconcile", timeout=RECONCILE_LOCK_TIMEOUT, blocking_timeout=None):
-            for stats in Syncer(get_client()).sync_specs(bulk=True):
+            for stats in Syncer(get_client()).reconcile(bulk=True):
                 logger.info("svolgo reconcile: %s", stats.line())
                 for error in stats.errors:
                     logger.warning("svolgo reconcile: %s", error)
