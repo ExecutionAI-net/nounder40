@@ -58,6 +58,7 @@ LOCAL_APPS = [
     "notifications",
     "geography",
     "translations",
+    "svolgo",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -263,6 +264,19 @@ ZEPTO_MAIL_FROM_NAME = config("ZEPTO_MAIL_FROM_NAME", default="No Under 40")
 # Anthropic API (HQ translations auto-fill, package/email-template auto-translate)
 # --------------------------------------------------------------------------
 ANTHROPIC_API_KEY = config("ANTHROPIC_API_KEY", default="")
+
+# --------------------------------------------------------------------------
+# Svolgo CRM (one-way mirror of this platform's records into the office's
+# Frappe-based CRM — svolgo/README.md). Nothing leaves this backend unless
+# SVOLGO_SYNC_ENABLED is true AND the three credentials are set: a deploy that
+# carries the code but not the switch does nothing.
+# --------------------------------------------------------------------------
+SVOLGO_BASE_URL = config("SVOLGO_BASE_URL", default="").rstrip("/")
+SVOLGO_API_KEY = config("SVOLGO_API_KEY", default="")
+SVOLGO_API_SECRET = config("SVOLGO_API_SECRET", default="")
+SVOLGO_SYNC_ENABLED = config("SVOLGO_SYNC_ENABLED", default=False, cast=bool)
+# The office writes Date & Time values in its own time zone, not UTC.
+SVOLGO_TIMEZONE = config("SVOLGO_TIMEZONE", default="Europe/Rome")
 
 # --------------------------------------------------------------------------
 # Channels (Realtime — consumers land in Phase 5)

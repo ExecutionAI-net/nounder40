@@ -1,0 +1,176 @@
+"""Mirroring records: the first load, re-runs, changes, deletions."""
+
+from decimal import Decimal
+
+import pytest
+
+from svolgo.models import SyncState
+from svolgo.registry import specs
+from svolgo.schema import CONTACT, ORGANIZATION
+from svolgo.services import Syncer
+
+pytestmark = pytest.mark.django_db
+
+
+def _load(office, **kw):
+    results = Syncer(office).sync_specs(**kw)
+    failures = [e for r in results for e in r.errors]
+    assert not failures, failures
+    return {r.key: r for r in results}
+
+
+def test_first_load_puts_every_record_in_the_office(office, graph):
+    _load(office)
+
+    assert office.count(ORGANIZATION) == 1
+    assert office.count(CONTACT) == 2  # the student and the teacher
+    for spec in specs():
+        if spec.kind == "module":
+            assert office.count(spec.target) == spec.model.objects.count(), spec.key
+    assert office.dropped == [], "a field was sent that the office does not have"
+    assert not SyncState.objects.exclude(last_error="").exists()
+
+
+def test_new_module_rows_go_up_in_bulk(office, graph):
+    _load(office)
+    bulk = [c for c in office.calls if c[0] == "INSERT_MANY"]
+    assert bulk, "no insert_many was used"
+
+
+def test_links_resolve_to_the_offices_names(office, graph):
+    _load(office)
+    org = next(iter(office.store[ORGANIZATION]))
+    booking = office.store["Booking"][str(graph["booking"].pk)]
+    student_contact = SyncState.objects.get(spec_key="student", object_id=str(graph["student"].pk)).svolgo_name
+
+    assert booking["school"] == org
+    assert booking["contact"] == student_contact
+    assert booking["lesson"] == str(graph["lesson"].pk)
+    assert booking["attendance_status"] == "Presente"
+    assert booking["attendance_burns_credit"] == 1
+    assert office.store[CONTACT][student_contact]["danza_home_school"] == org
+
+
+def test_credits_keep_their_half_steps(office, graph):
+    _load(office)
+    row = office.store["Student Package"][str(graph["student_package"].pk)]
+    assert row["credits_remaining"] == 9.5
+    assert office.store["Booking"][str(graph["booking"].pk)]["credits_deducted"] == 0.5
+
+
+def test_contact_email_and_phone_go_as_child_rows(office, graph):
+    _load(office)
+    name = SyncState.objects.get(spec_key="student", object_id=str(graph["student"].pk)).svolgo_name
+    contact = office.store[CONTACT][name]
+    assert contact["email_ids"] == [{"email_id": graph["student"].email, "is_primary": 1}]
+    assert contact["phone_nos"][0]["phone"] == "+39 333 1234567"
+    assert contact["danza_is_student"] == 1
+    assert contact["danza_birth_date"] == "1980-05-04"
+
+
+def test_rerun_sends_nothing_when_nothing_changed(office, graph):
+    _load(office)
+    office.calls.clear()
+    results = _load(office)
+    assert office.writes() == []
+    assert all(r.created == r.updated == 0 for r in results.values())
+
+
+def test_a_change_sends_only_that_record(office, graph):
+    _load(office)
+    office.calls.clear()
+    sp = graph["student_package"]
+    sp.credits_remaining = Decimal("8.5")
+    sp.save(update_fields=["credits_remaining"])
+
+    results = _load(office)
+    assert office.writes() == [("PUT", "Student Package", str(sp.pk))]
+    assert results["student_package"].updated == 1
+    assert office.store["Student Package"][str(sp.pk)]["credits_remaining"] == 8.5
+
+
+def test_an_existing_office_contact_is_reused_by_email(office, graph):
+    office.insert(CONTACT, {"first_name": "Anna", "last_name": "B.", "email_id": graph["student"].email.lower(),
+                            "email_ids": [{"email_id": "old@example.com", "is_primary": 1}]})
+    _load(office, keys=["school", "student"])
+    assert office.count(CONTACT) == 1
+    contact = next(iter(office.store[CONTACT].values()))
+    assert contact["danza_student_id"] == str(graph["student"].pk)
+    # the office's own e-mail row is kept; ours becomes the primary one
+    emails = {r["email_id"]: r["is_primary"] for r in contact["email_ids"]}
+    assert emails == {"old@example.com": 0, graph["student"].email.lower(): 1}
+
+
+def test_an_existing_organization_with_the_same_name_is_claimed(office, graph):
+    office.insert(ORGANIZATION, {"organization_name": "Danza Milano"})
+    _load(office, keys=["school"])
+    assert office.count(ORGANIZATION) == 1
+    assert office.store[ORGANIZATION]["Danza Milano"]["danza_school_id"] == str(graph["school"].pk)
+
+
+def test_two_schools_with_one_name_keep_their_slug(office, graph):
+    from schools.models import School
+
+    twin = School.objects.create(name="Danza Milano", slug="milano-due", email="due@example.com")
+    _load(office, keys=["school"])
+    assert office.count(ORGANIZATION) == 2
+    assert "Danza Milano (milano-due)" in office.store[ORGANIZATION]
+    assert SyncState.objects.get(spec_key="school", object_id=str(twin.pk)).svolgo_name == "Danza Milano (milano-due)"
+
+
+def test_a_refused_bulk_falls_back_to_one_by_one(office, graph):
+    office.refuse_insert_many = True
+    _load(office)
+    assert office.count("Booking") == 1
+    assert not SyncState.objects.filter(synced_at__isnull=True).exists()
+
+
+def test_single_push_brings_its_dependencies_first(office, graph):
+    Syncer(office).push(graph["booking"])
+    for doctype in ("Lesson", "Course", "Student Package", "Lesson Package", "Lesson Type", "School Room"):
+        assert office.count(doctype) == 1, doctype
+    assert office.count(CONTACT) == 2  # the student, and the lesson's teacher
+
+
+def test_a_refusal_is_recorded_on_the_ledger(office, graph, monkeypatch):
+    from svolgo.client import ValidationFailed
+
+    def refuse(*args, **kwargs):
+        raise ValidationFailed("Value missing for Title", status=417)
+
+    _load(office, keys=["school"])
+    monkeypatch.setattr(office, "update", refuse)
+    monkeypatch.setattr(office, "insert", refuse)
+    with pytest.raises(ValidationFailed):
+        Syncer(office).push(graph["location"])
+    state = SyncState.objects.get(spec_key="school_location", object_id=str(graph["location"].pk))
+    assert "Value missing" in state.last_error and state.attempts == 1 and state.synced_at is None
+
+
+def test_dry_run_counts_without_writing(office, graph):
+    results = Syncer(None, dry_run=True).sync_specs()
+    assert office.writes() == []
+    assert not SyncState.objects.exists()
+    assert {r.key: r.created for r in results}["booking"] == 1
+
+
+def test_removing_a_module_row_deletes_it_after_its_dependants(office, graph):
+    from svolgo.client import ValidationFailed
+
+    _load(office)
+    syncer = Syncer(office)
+    lesson_id = str(graph["lesson"].pk)
+    with pytest.raises(ValidationFailed) as info:  # its booking still links to it
+        syncer.remove("lesson", lesson_id)
+    assert info.value.is_link_exists
+    syncer.remove("booking", str(graph["booking"].pk))
+    assert syncer.remove("lesson", lesson_id) == "deleted"
+    assert lesson_id not in office.store["Lesson"]
+    assert not SyncState.objects.filter(spec_key="lesson", object_id=lesson_id).exists()
+
+
+def test_removing_a_student_keeps_the_contact_and_clears_the_flag(office, graph):
+    _load(office)
+    name = SyncState.objects.get(spec_key="student", object_id=str(graph["student"].pk)).svolgo_name
+    assert Syncer(office).remove("student", str(graph["student"].pk)) == "unflagged"
+    assert office.store[CONTACT][name]["danza_is_student"] == 0
