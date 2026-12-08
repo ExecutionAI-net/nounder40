@@ -15,7 +15,10 @@ its accounts on them. So the rules live here, once:
   refunded); a refunded one does not; free lessons and gifts are worth 0.
   A credit of an unlimited package has no value that can be told: it is left
   out and the lesson says so (`revenue_warning`).
-- **Profit**: revenue − room − compensation; none for a cancelled lesson.
+- **Room**: a lesson that has a room pays it, cancelled or not (Carlo,
+  2026-12-08). A school that does not want it counted deletes the lesson or
+  takes the room off it; while the lesson stands with its room, it counts.
+- **Profit**: revenue − room − compensation, on every lesson (`lesson_profit`).
 - **A set of concurrent lessons** (the class in the room and its Zoom stream:
   same day, same start time, same teacher) is one hour of work when read
   together: one fee, the lead lesson's plan on the students of every member,
@@ -42,7 +45,7 @@ class LessonFigures:
     revenue: float
     revenue_warning: bool  # a credit of an unlimited package is not in `revenue`
     room_cost: float  # what the profit subtracts: 0.0 without a room
-    profit: float | None  # None: the lesson is cancelled
+    profit: float | None  # None: cancelled, with no room and no revenue to count
     attended: int
     no_shows: int
     cancelled: int  # bookings cancelled, not the lesson
@@ -57,12 +60,22 @@ class ConcurrentSet:
     held: list  # the members not cancelled
     plan: object | None  # the lead lesson's
     compensation_fee: float | None  # None: no plan, or every member is cancelled
-    rooms: dict  # room_id -> room, each once: the held members', or everyone's when all are cancelled
+    rooms: dict  # room_id -> room, each once, a cancelled member's too
     room_cost: float
+    profit: float | None  # on the revenue of every member
 
     @property
     def lead(self):
         return self.members[0]
+
+
+def lesson_profit(revenue: float, room_cost: float, fee: float | None, *, cancelled: bool) -> float | None:
+    """revenue − room − compensation. A cancelled lesson pays no compensation
+    and still pays its room; with no room and no revenue it has nothing to
+    show (None: the page's dash), not a profit of zero."""
+    if cancelled and not revenue and not room_cost:
+        return None
+    return round(revenue - room_cost - float(fee or 0), 2)
 
 
 class Figures:
@@ -101,12 +114,14 @@ class Figures:
             )
             if plan and held else None
         )
-        # A cancelled twin's room stays out of the cost, as its own row keeps
-        # it out of the profit; all cancelled: the rooms, for the record
-        rooms = {lesson.room_id: lesson.room for lesson in (held or members) if lesson.room_id}
+        # Each room once, a cancelled twin's too: it counts as on its own row
+        rooms = {lesson.room_id: lesson.room for lesson in members if lesson.room_id}
         room_cost = round(sum(float(room.cost or 0) for room in rooms.values()), 2)
-        return ConcurrentSet(members=members, held=held, plan=plan, compensation_fee=fee, rooms=rooms,
-                             room_cost=room_cost)
+        revenue = round(sum(self._by_lesson[lesson.id].revenue for lesson in members), 2)
+        return ConcurrentSet(
+            members=members, held=held, plan=plan, compensation_fee=fee, rooms=rooms, room_cost=room_cost,
+            profit=lesson_profit(revenue, room_cost, fee, cancelled=not held),
+        )
 
 
 def lesson_figures(lessons, *, today: date | None = None) -> Figures:
@@ -228,7 +243,7 @@ def lesson_figures(lessons, *, today: date | None = None) -> Figures:
             revenue=revenue,
             revenue_warning=bool(warning_by_lesson.get(lesson.id)),
             room_cost=room_cost,
-            profit=None if is_cancelled else round(revenue - room_cost - float(compensation_fee or 0), 2),
+            profit=lesson_profit(revenue, room_cost, compensation_fee, cancelled=is_cancelled),
             attended=attended,
             no_shows=att_counts.get(lesson.id, {}).get("no_show", 0),
             cancelled=cancelled_counts.get(lesson.id, 0),

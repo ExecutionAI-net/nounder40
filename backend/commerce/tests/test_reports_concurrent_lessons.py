@@ -169,10 +169,11 @@ def test_the_held_room_lesson_leads_over_a_cancelled_one():
         _lesson(school, teacher, lt, name="Held", room=plena)
         (merged,) = _lessons_tab(school)["concurrent"].values()
         assert merged["name"] == "Held + Gone" and merged["room"] == "Plena"
-        # the cancelled lesson's room stays out of the cost, as its own row
-        # keeps it out of the profit: the switch never moves the totals' profit
-        assert merged["room_cost"] == 40.0 and merged["compensation_fee"] == 30.0
-        assert merged["profit"] == -70.0
+        # the cancelled lesson's room counts too, as on its own row (Carlo,
+        # 2026-12-08): the school deletes the lesson or takes the room off it
+        # when it must not
+        assert merged["room_cost"] == 50.0 and merged["compensation_fee"] == 30.0
+        assert merged["profit"] == -80.0
 
 
 def test_a_held_zoom_lesson_leads_over_its_cancelled_room_twin():
@@ -192,9 +193,36 @@ def test_a_held_zoom_lesson_leads_over_its_cancelled_room_twin():
 
     (merged,) = _lessons_tab(school)["concurrent"].values()
     assert merged["name"] == "On Zoom + In room" and merged["is_online"] is True
-    assert merged["room"] == "—" and merged["room_cost"] is None
+    # ... but the room of the class called off is still paid
+    assert merged["room"] == "—" and merged["room_cost"] == 20.0
     assert merged["compensation_plan"] == "Zoom" and merged["compensation_fee"] == 12.0
-    assert merged["attended"] == 2 and merged["profit"] == -12.0 and merged["status"] == "completed"
+    assert merged["attended"] == 2 and merged["profit"] == -32.0 and merged["status"] == "completed"
+
+
+def test_a_cancelled_lesson_still_pays_its_room():
+    """Carlo, 2026-12-08: a lesson that stands with a room counts the room,
+    cancelled or not -- in the Room cost column and in the profit, so the two
+    totals agree. To leave it out, the school deletes the lesson or takes the
+    room off it."""
+    school = _school()
+    teacher = _teacher(school, CompensationPlan.objects.create(school=school, name="Base", base_fee=Decimal("30")))
+    wagner = SchoolRoom.objects.create(
+        location=SchoolLocation.objects.create(school=school, name="Centro"), name="Wagner", cost=Decimal("20"),
+    )
+    lt = _type()
+    in_room = _lesson(school, teacher, lt, name="In room", room=wagner, status="cancelled")
+    _lesson(school, teacher, lt, name="On Zoom", hour=19, is_online=True, status="cancelled")
+
+    rows = {r["name"]: r for r in _lessons_tab(school)["rows"]}
+    assert rows["In room"]["room_cost"] == 20.0 and rows["In room"]["compensation_fee"] is None
+    assert rows["In room"]["profit"] == -20.0
+    # nothing to count: the dash, not a profit of zero
+    assert rows["On Zoom"]["room_cost"] is None and rows["On Zoom"]["profit"] is None
+
+    in_room.room = None
+    in_room.save(update_fields=["room"])
+    rows = {r["name"]: r for r in _lessons_tab(school)["rows"]}
+    assert rows["In room"]["room_cost"] is None and rows["In room"]["profit"] is None
 
 
 def test_per_type_rates_are_read_once_and_the_query_count_does_not_grow_with_pairs():

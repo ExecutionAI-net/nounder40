@@ -451,7 +451,7 @@ class SchoolReportsDetailedView(APIView):
                 "room_cost": room_cost if rooms else None,
                 "compensation_fee": fee,
                 "revenue": revenue,
-                "profit": None if not held else round(revenue - room_cost - float(fee or 0), 2),
+                "profit": unit.profit,
                 "revenue_warning": any(row["revenue_warning"] for row in member_rows),
                 "capacity": sum(row["capacity"] for row in member_rows),
                 "booked": sum(row["booked"] for row in member_rows),

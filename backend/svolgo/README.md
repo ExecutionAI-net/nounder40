@@ -40,14 +40,13 @@ on them, so they are computed by the page's own code
 - **One record per lesson, sums that match the page.** A set of concurrent
   lessons the school *pinned* (the class in the room and its Zoom stream) is
   paid once: the fee is on the lead lesson and 0 on the others, each room is
-  charged to the first held lesson that uses it, and `concurrent_set` carries
+  charged to the first lesson that uses it, and `concurrent_set` carries
   the same text on all of them. A set that is not pinned stays as the payout
   sees it, each lesson on its own.
-- **A cancelled lesson** has no room cost and no fee; a credit it kept
-  (burnt before it was called off, never given back) is its revenue and its
-  profit. So profit = revenue − room − compensation holds on every record.
-  (The page still *shows* the room on a cancelled row, and a revenue with no
-  profit.)
+- **A cancelled lesson** pays no compensation and still pays its room, as on
+  the page: a school that does not want the room counted deletes the lesson
+  or takes the room off it. profit = revenue − room − compensation holds on
+  every record.
 - **A lesson still ahead** is an estimate on the bookings so far
   (`is_estimate`), as on the page.
 - **When they are sent.** A booking, a roll call, a pin or a change on a

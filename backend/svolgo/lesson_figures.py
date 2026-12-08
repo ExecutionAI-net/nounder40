@@ -12,16 +12,14 @@ the office holds one record per lesson and adds them up. So here:
 - a set the school **pinned** (catalog.ConcurrentLessonGroup -- the payout
   follows it, teachers/services.compensation_rows) is paid once: the fee goes
   on the lead lesson and is 0 on the others, and a room is charged to the
-  first held lesson that uses it. The records of the set add up to the page's
+  first lesson that uses it. The records of the set add up to the page's
   merged row;
 - a set that is **not pinned** stays as the payout sees it: every lesson with
   its own fee and its own room.
 
-And a cancelled lesson carries no room cost and no fee. What it kept -- a
-credit burnt before it was called off and never given back -- is its profit,
-where the page shows a revenue and no profit: so that
-profit = revenue − room − compensation holds on every record, and on any sum
-the office makes of them.
+Everything else is the page's: a cancelled lesson pays no compensation and
+still pays its room, and profit = revenue − room − compensation on every
+record, so on any sum the office makes of them.
 """
 
 from __future__ import annotations
@@ -81,7 +79,7 @@ def _pinned_sets(lessons) -> list[list]:
 
 def compute(lessons) -> dict:
     """lesson pk -> Sent, in a fixed number of queries for any number of lessons."""
-    from commerce.lesson_figures import lesson_figures
+    from commerce.lesson_figures import lesson_figures, lesson_profit
 
     lessons = list(lessons)
     sets = _pinned_sets(lessons)
@@ -97,11 +95,11 @@ def compute(lessons) -> dict:
         held = lesson.status != "cancelled"
         out[lesson.pk] = Sent(
             plan=fig.plan if held else None,
-            room_cost=(fig.room_cost if lesson.room_id else None) if held else None,
+            room_cost=fig.room_cost if lesson.room_id else None,
             compensation_fee=fig.compensation_fee,  # already None on a cancelled lesson
             revenue=fig.revenue,
             revenue_incomplete=fig.revenue_warning,
-            profit=fig.profit if held else (fig.revenue or None),  # cancelled: what it kept, if anything
+            profit=fig.profit,
             attended=fig.attended,
             no_shows=fig.no_shows,
             cancelled_bookings=fig.cancelled,
@@ -115,17 +113,19 @@ def compute(lessons) -> dict:
         for member in unit.members:  # the lead first
             sent = out[member.pk]
             sent.pinned_set = True
-            if member.status == "cancelled":
-                continue  # nothing to share out: no fee and no room already
-            sent.plan = unit.plan
-            if unit.compensation_fee is None:
-                sent.compensation_fee = None
-            else:
-                sent.compensation_fee = unit.compensation_fee if member is unit.lead else 0.0
+            cancelled = member.status == "cancelled"
+            if not cancelled:  # a cancelled member has no plan and no fee already
+                sent.plan = unit.plan
+                if unit.compensation_fee is None:
+                    sent.compensation_fee = None
+                else:
+                    sent.compensation_fee = unit.compensation_fee if member is unit.lead else 0.0
             if member.room_id:
                 sent.room_cost = 0.0 if member.room_id in charged_rooms else float(member.room.cost or 0)
                 charged_rooms.add(member.room_id)
-            sent.profit = round(sent.revenue - float(sent.room_cost or 0) - float(sent.compensation_fee or 0), 2)
+            sent.profit = lesson_profit(
+                sent.revenue, float(sent.room_cost or 0), sent.compensation_fee, cancelled=cancelled,
+            )
     return out
 
 

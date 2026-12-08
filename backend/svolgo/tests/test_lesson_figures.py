@@ -112,24 +112,29 @@ def test_the_lesson_module_has_every_figure():
     assert set(FIGURES) <= {f.fieldname for f in lesson_module.fields}
 
 
-def test_a_cancelled_lesson_costs_nothing_and_keeps_only_what_was_not_refunded(office, graph):
+def test_a_cancelled_lesson_pays_its_room_and_no_compensation(office, graph):
     lesson = _held(graph)
     lesson.status = "cancelled"
     lesson.save()
     _load(office)
-    sent = office.store["Lesson"][str(lesson.pk)]
-    assert sent["room_cost"] is None and sent["compensation_fee"] is None
-    assert sent["compensation_plan"] is None and sent["is_estimate"] == 0
-    # the half credit burnt before it was called off was never given back: it
-    # is revenue on the page too, and here also the profit, so that
-    # profit = revenue − room − compensation holds on every record
-    assert sent["revenue"] == _row(graph, lesson)["revenue"] == 6.0 and sent["profit"] == 6.0
+    sent, row = office.store["Lesson"][str(lesson.pk)], _row(graph, lesson)
+    assert sent["compensation_fee"] is None and sent["compensation_plan"] is None and sent["is_estimate"] == 0
+    # the room counts while the lesson stands with it (Carlo, 2026-12-08), and
+    # the half credit burnt before it was called off was never given back
+    assert sent["room_cost"] == float(row["room_cost"]) == 20.0
+    assert sent["revenue"] == row["revenue"] == 6.0 and sent["profit"] == row["profit"] == -14.0
 
     # the usual case: the credits went back with the lesson
     Booking.objects.filter(lesson=lesson).update(status="cancelled", credit_refunded=True)
     _load(office)
     sent = office.store["Lesson"][str(lesson.pk)]
-    assert sent["revenue"] == 0.0 and sent["profit"] is None
+    assert sent["revenue"] == 0.0 and sent["profit"] == -20.0
+
+    # the school takes the room off the lesson: nothing left to count
+    Lesson.objects.filter(pk=lesson.pk).update(room=None)
+    _load(office)
+    sent = office.store["Lesson"][str(lesson.pk)]
+    assert sent["room_cost"] is None and sent["profit"] is None
 
 
 def test_a_lesson_ahead_is_an_estimate_on_the_bookings_so_far(office, graph):
@@ -212,14 +217,15 @@ def test_a_pinned_set_whose_room_lesson_was_cancelled_is_the_zoom_lessons(office
     in_room.save()
     _load(office)
     room, zoom = office.store["Lesson"][str(in_room.pk)], office.store["Lesson"][str(on_zoom.pk)]
-    assert room["compensation_fee"] is None and room["room_cost"] is None
+    # no fee for the class called off, but its room is still paid, on its own record
+    assert room["compensation_fee"] is None and room["room_cost"] == 20.0
     assert zoom["compensation_fee"] == 40.0  # the lead now; the plan still counts everyone marked present
     assert zoom["room_cost"] is None
-    # the credit the cancelled lesson kept is in the merged row's profit: the two records still add up to it
+    # the two records add up to the merged row
     merged = _report(graph, in_room.date)["concurrent"][pin.key]
     for field in ("compensation_fee", "room_cost", "revenue", "profit"):
         assert round(sum(float(doc[field] or 0) for doc in (room, zoom)), 2) == float(merged[field] or 0), field
-    assert merged["profit"] == -10.0  # 6 kept + 24 on Zoom − the one fee of 40, and no room
+    assert merged["profit"] == -30.0  # 6 kept + 24 on Zoom − the room's 20 − the one fee of 40
 
 
 def test_a_single_push_of_one_member_knows_the_whole_set(office, graph):
