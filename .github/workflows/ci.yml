@@ -21,30 +21,30 @@ permissions:
 
 jobs:
   notify-start:
-    name: Notify Slack - deployment started
+    name: Notify Pumble - deployment started
     runs-on: ubuntu-latest
     environment: ${{ github.ref_name == 'main' && 'production' || 'develop' }}
     steps:
       - name: Post start message
         env:
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL_ID }}
+          # The incoming webhook's URL (Pumble → Apps → Incoming Webhooks): it
+          # is bound to its channel, no token or channel id is sent.
+          PUMBLE_WEBHOOK_URL: ${{ secrets.PUMBLE_WEBHOOK_URL }}
         run: |
+          if [ -z "$PUMBLE_WEBHOOK_URL" ]; then
+            echo "::warning::Pumble notification skipped: the PUMBLE_WEBHOOK_URL secret is not set"
+            exit 0
+          fi
           SHORT_SHA="${GITHUB_SHA::7}"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          TEXT="🚀 *EC2 deploy started*\n*Branch:* \`${GITHUB_REF_NAME}\`\n*Commit:* \`${SHORT_SHA}\`\n*Actor:* \`${GITHUB_ACTOR}\`\n<${RUN_URL}|Open workflow run>"
-          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$TEXT" \
-            '{channel: $channel, text: $text, unfurl_links: false}' \
-          | curl -sS -X POST https://slack.com/api/chat.postMessage \
-              -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
-              -H "Content-Type: application/json; charset=utf-8" --data @- \
-          > "$RUNNER_TEMP/slack.json" || true
-          # chat.postMessage risponde 200 anche con token o canale sbagliati
-          # (l'errore sta nel corpo): senza questo controllo una Slack mal
-          # configurata e' indistinguibile da una che funziona — run verde e
-          # canale muto. Il deploy non deve fallire per questo, solo dirlo.
-          if [ "$(jq -r '.ok // false' "$RUNNER_TEMP/slack.json" 2>/dev/null)" != "true" ]; then
-            echo "::warning::Slack notification not delivered: $(jq -r '.error // "unknown"' "$RUNNER_TEMP/slack.json" 2>/dev/null || echo "no response") - check SLACK_BOT_TOKEN and SLACK_CHANNEL_ID"
+          TEXT=$(printf '🚀 **EC2 deploy started**\nBranch: `%s`\nCommit: `%s`\nActor: `%s`\n[Open workflow run](%s)' \
+            "$GITHUB_REF_NAME" "$SHORT_SHA" "$GITHUB_ACTOR" "$RUN_URL")
+          STATUS=$(jq -n --arg text "$TEXT" '{text: $text}' \
+            | curl -sS -o "$RUNNER_TEMP/pumble.txt" -w '%{http_code}' -X POST "$PUMBLE_WEBHOOK_URL" \
+                -H "Content-Type: application/json; charset=utf-8" --data @- || echo "000")
+          # Il deploy non deve fallire per una notifica, solo dirlo.
+          if [ "$STATUS" != "200" ]; then
+            echo "::warning::Pumble notification not delivered (HTTP $STATUS): $(head -c 300 "$RUNNER_TEMP/pumble.txt" 2>/dev/null) - check PUMBLE_WEBHOOK_URL"
           fi
 
   build-and-push:
@@ -286,7 +286,7 @@ jobs:
           exit 1
 
   notify-result:
-    name: Notify Slack - deployment result
+    name: Notify Pumble - deployment result
     if: always()
     needs: [build-and-push, deploy]
     runs-on: ubuntu-latest
@@ -294,29 +294,27 @@ jobs:
     steps:
       - name: Post result message
         env:
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL_ID }}
+          PUMBLE_WEBHOOK_URL: ${{ secrets.PUMBLE_WEBHOOK_URL }}
           BUILD_RESULT: ${{ needs.build-and-push.result }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}
         run: |
+          if [ -z "$PUMBLE_WEBHOOK_URL" ]; then
+            echo "::warning::Pumble notification skipped: the PUMBLE_WEBHOOK_URL secret is not set"
+            exit 0
+          fi
           if [[ "$BUILD_RESULT" == success && "$DEPLOY_RESULT" == success ]]; then
-            STATUS='✅ SUCCESS'
+            RESULT='✅ SUCCESS'
           else
-            STATUS='❌ FAILED'
+            RESULT='❌ FAILED'
           fi
           SHORT_SHA="${GITHUB_SHA::7}"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          TEXT="*EC2 deploy ${STATUS}*\n*Branch:* \`${GITHUB_REF_NAME}\`\n*Commit:* \`${SHORT_SHA}\`\n*Build:* \`${BUILD_RESULT}\`\n*Deploy:* \`${DEPLOY_RESULT}\`\n<${RUN_URL}|Open workflow run>"
-          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$TEXT" \
-            '{channel: $channel, text: $text, unfurl_links: false}' \
-          | curl -sS -X POST https://slack.com/api/chat.postMessage \
-              -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
-              -H "Content-Type: application/json; charset=utf-8" --data @- \
-          > "$RUNNER_TEMP/slack.json" || true
-          # chat.postMessage risponde 200 anche con token o canale sbagliati
-          # (l'errore sta nel corpo): senza questo controllo una Slack mal
-          # configurata e' indistinguibile da una che funziona — run verde e
-          # canale muto. Il deploy non deve fallire per questo, solo dirlo.
-          if [ "$(jq -r '.ok // false' "$RUNNER_TEMP/slack.json" 2>/dev/null)" != "true" ]; then
-            echo "::warning::Slack notification not delivered: $(jq -r '.error // "unknown"' "$RUNNER_TEMP/slack.json" 2>/dev/null || echo "no response") - check SLACK_BOT_TOKEN and SLACK_CHANNEL_ID"
+          TEXT=$(printf '**EC2 deploy %s**\nBranch: `%s`\nCommit: `%s`\nBuild: `%s`\nDeploy: `%s`\n[Open workflow run](%s)' \
+            "$RESULT" "$GITHUB_REF_NAME" "$SHORT_SHA" "$BUILD_RESULT" "$DEPLOY_RESULT" "$RUN_URL")
+          STATUS=$(jq -n --arg text "$TEXT" '{text: $text}' \
+            | curl -sS -o "$RUNNER_TEMP/pumble.txt" -w '%{http_code}' -X POST "$PUMBLE_WEBHOOK_URL" \
+                -H "Content-Type: application/json; charset=utf-8" --data @- || echo "000")
+          # Il deploy non deve fallire per una notifica, solo dirlo.
+          if [ "$STATUS" != "200" ]; then
+            echo "::warning::Pumble notification not delivered (HTTP $STATUS): $(head -c 300 "$RUNNER_TEMP/pumble.txt" 2>/dev/null) - check PUMBLE_WEBHOOK_URL"
           fi
