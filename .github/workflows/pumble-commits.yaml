@@ -1,0 +1,57 @@
+name: Pumble Commit Notifications
+
+# GitHub push notifications to Pumble, through an incoming webhook
+# (https://pumble.com/help/integrations/add-pumble-apps/incoming-webhooks-for-pumble/).
+# Requires the repo secret PUMBLE_WEBHOOK_URL: the webhook's URL, copied from
+# Pumble (Apps → Incoming Webhooks). The webhook itself is bound to one channel
+# and carries the bot's name and icon: nothing of that is set here.
+on:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  notify-pumble:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify Pumble for Commits
+        env:
+          PUMBLE_WEBHOOK_URL: ${{ secrets.PUMBLE_WEBHOOK_URL }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
+          PUSHER: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          COMPARE_URL: ${{ github.event.compare }}
+        run: |
+          if [ -z "$PUMBLE_WEBHOOK_URL" ]; then
+            echo "::warning::Pumble notification skipped: the PUMBLE_WEBHOOK_URL secret is not set"
+            exit 0
+          fi
+
+          # A webhook message holds at most 10000 characters: a large merge
+          # lists its first 30 commits and counts the rest.
+          COMMIT_MESSAGES=$(echo "$COMMITS" | jq -r '
+            if type == "array" and length > 0 then
+              ([.[:30][] | "- [\(.id[0:7])](\(.url)) \(.message | split("\n")[0]) - \(.author.name)"]
+               + (if length > 30 then ["- … and \(length - 30) more"] else [] end))
+              | join("\n")
+            else
+              ""
+            end
+          ')
+
+          if [ -z "$COMMIT_MESSAGES" ]; then
+            echo "No commits to notify."
+            exit 0
+          fi
+
+          TEXT=$(printf '**New commits pushed**\nRepo: `%s` · Branch: `%s` · Pusher: `%s`\n\n%s\n\n[View comparison](%s)' \
+            "$REPO" "$BRANCH" "$PUSHER" "$COMMIT_MESSAGES" "$COMPARE_URL")
+
+          STATUS=$(jq -n --arg text "${TEXT:0:9900}" '{text: $text}' \
+            | curl -sS -o "$RUNNER_TEMP/pumble.txt" -w '%{http_code}' -X POST "$PUMBLE_WEBHOOK_URL" \
+                -H "Content-Type: application/json; charset=utf-8" --data @- || echo "000")
+          # A wrong or deleted webhook must not fail the push, only say so.
+          if [ "$STATUS" != "200" ]; then
+            echo "::warning::Pumble notification not delivered (HTTP $STATUS): $(head -c 300 "$RUNNER_TEMP/pumble.txt" 2>/dev/null) - check PUMBLE_WEBHOOK_URL"
+          fi

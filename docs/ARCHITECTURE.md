@@ -317,7 +317,7 @@ her durumdan `cancelled` (okul). Onay sonrası düzenleme anında canlıdır;
 ## 5. Deploy
 
 - `develop`'a push → `.github/workflows/ci.yml`: ECR'ye backend/frontend imajı
-  push edilir, EC2'de `docker-compose.run.yml` ile çalıştırılır, Slack'e
+  push edilir, EC2'de `docker-compose.run.yml` ile çalıştırılır, Pumble'a
   bildirim gider.
 - Prod nginx: `nginx/nginx-prod.conf` (TLS, HSTS, rate limit). Güvenlik
   header'ları nginx / Next.js / Django arasında tekilleştirilmiştir.

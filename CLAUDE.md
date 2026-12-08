@@ -171,7 +171,7 @@ uyun, toplu çeviri yapmayın.
 - **`develop` çalışma branch'idir.** Feature branch'ler `develop`'tan açılır,
   PR hedefi `develop`.
 - **İki ortam, iki branch** (`.github/workflows/ci.yml`, ECR +
-  `docker-compose.run.yml`, Slack bildirimli):
+  `docker-compose.run.yml`, Pumble bildirimli — repo secret `PUMBLE_WEBHOOK_URL`):
   - ⚠️ `develop`'a push → **geliştirme** ortamına otomatik deploy
     (environment `develop`, imajlar `backend-develop` / `frontend-develop`).
   - ⚠️ `main`'e push → **PRODUCTION** deploy (environment `production`,

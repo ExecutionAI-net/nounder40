@@ -49,7 +49,9 @@ variables to each environment:
 | `APP_DOMAIN` | `dev.danzaclassicanounder40.com` | `danzaclassicanounder40.com` |
 
 Add `AWS_ROLE_TO_ASSUME` as an environment secret. Add the frontend build-time
-secrets and Slack secrets to each environment as required. Protect the
+secrets to each environment as required, and the `PUMBLE_WEBHOOK_URL` repo
+secret (a Pumble incoming webhook) for the deploy and commit notifications.
+Protect the
 `production` environment with required reviewers.
 
 Useful checks:
