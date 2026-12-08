@@ -20,6 +20,7 @@ bytes (a document's metadata goes, its file stays private here).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -64,6 +65,21 @@ def num(value: Decimal | float | int | None) -> float | None:
 
 def flag(value: Any) -> int:
     return 1 if value else 0
+
+
+# Frappe's own test (frappe.utils.EMAIL_MATCH_PATTERN, v16), anchored at both
+# ends: an address it refuses fails the whole record with a 417, so it is not
+# sent at all ("a@localhost", "not-an-email" — seen in the platform's data).
+EMAIL_PATTERN = re.compile(
+    r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    r"@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?",
+    re.IGNORECASE,
+)
+
+
+def email(value: Any) -> str:
+    value = (value or "").strip()
+    return value if EMAIL_PATTERN.fullmatch(value) else ""
 
 
 def text(value: Any) -> str:
@@ -179,7 +195,20 @@ class Spec:
         data = self.build(obj, links)
         if self.kind == "module":
             data["external_id"] = str(obj.pk)
+        # A value outside a Select's options fails the whole record (417), and
+        # old rows do hold values the choices no longer list (a ShopOrder
+        # "completed"): such a value goes up empty, the record goes up.
+        for fieldname, allowed in self.select_options.items():
+            if data.get(fieldname) not in allowed:
+                data[fieldname] = ""
         return data
+
+    @cached_property
+    def select_options(self) -> dict[str, frozenset]:
+        fields = self.module.fields if self.module else [
+            f for fs in FIELDSETS if fs.doctype == self.target for f in fs.fields]
+        return {f.fieldname: frozenset(f.options.split("\n")) | {None}
+                for f in fields if f.fieldtype == "Select"}
 
 
 def _module(spec_fields: list[Field], doctype: str, description: str) -> Module:
@@ -260,7 +289,7 @@ def _school(obj, links):
         "website": obj.website,
         f"{P}school_id": str(obj.pk),
         f"{P}slug": obj.slug,
-        f"{P}email": obj.email,
+        f"{P}email": email(obj.email),
         f"{P}phone": obj.phone,
         f"{P}address": ", ".join(p for p in (obj.address, getattr(obj, "address_line2", "")) if p),
         f"{P}city": obj.city,
@@ -282,7 +311,7 @@ def _student(obj, links):
     return {
         "first_name": first_name_of(obj.first_name, obj.name, obj.email),
         "last_name": obj.last_name,
-        "email": obj.email,
+        "email": email(obj.email),
         "phone": obj.phone,
         "company_name": obj.school.name if obj.school_id else "",
         f"{P}student_id": str(obj.pk),
@@ -304,7 +333,7 @@ def _teacher(obj, links):
     return {
         "first_name": first_name_of(obj.first_name, obj.name, obj.email),
         "last_name": obj.last_name,
-        "email": obj.email,
+        "email": email(obj.email),
         "phone": obj.phone,
         f"{P}teacher_id": str(obj.pk),
         f"{P}is_teacher": flag(obj.active),
@@ -722,7 +751,7 @@ REFERRER_FIELDS = [
 
 
 def _referrer(obj, links):
-    return {"title": person_name(obj), "email": obj.email, "phone": obj.phone, "active": flag(obj.active)}
+    return {"title": person_name(obj), "email": email(obj.email), "phone": obj.phone, "active": flag(obj.active)}
 
 
 PRODUCT_FIELDS = [

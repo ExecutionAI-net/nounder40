@@ -267,3 +267,36 @@ def test_a_record_missed_by_the_table_scan_is_not_removed(office, graph, monkeyp
     results = Syncer(office).remove_orphans(["booking"])
     assert {r.key: r.removed for r in results}["booking"] == 0
     assert str(graph["booking"].pk) in office.store["Booking"]
+
+
+@pytest.mark.parametrize("bad", ["not-an-email", "a@localhost", '"quoted"@uberip.com', "a@[127.0.0.1]"])
+def test_an_address_the_office_refuses_is_left_out_not_the_person(office, graph, bad):
+    # Frappe answers 417 for the whole Contact on an address it does not
+    # accept: the person goes up without it.
+    from svolgo.registry import email
+
+    assert email(bad) == ""
+    teacher = graph["teacher"]
+    teacher.email = bad
+    teacher.save()
+    _load(office, keys=["teacher"])
+    contact = next(c for c in office.store[CONTACT].values() if c.get("danza_teacher_id") == str(teacher.pk))
+    assert not contact.get("email_ids")
+
+
+def test_ordinary_addresses_pass_the_office_check():
+    from svolgo.registry import email
+
+    for good in ("anna.bianchi@example.com", "a+b@mail.example.it", " Carla@Example.COM "):
+        assert email(good) == good.strip()
+
+
+def test_a_status_the_choices_no_longer_list_goes_up_empty(office, graph):
+    # A ShopOrder "completed" exists in old data, outside ShopOrder.Status:
+    # the office's Select refuses it, so it is sent empty and the order goes up.
+    from commerce.models import ShopOrder
+
+    order = graph["order"]
+    ShopOrder.objects.filter(pk=order.pk).update(status="completed")
+    _load(office)
+    assert office.store["Shop Order"][str(order.pk)]["status"] == ""
