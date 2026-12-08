@@ -351,9 +351,14 @@ class Syncer:
             if wanted is not None and spec.key not in wanted:
                 continue
             stats = SpecStats(spec.key)
-            known = SyncState.objects.filter(spec_key=spec.key).values_list("object_id", flat=True)
+            # The ledger is read *before* the table: a record created (and
+            # pushed by live sync) in between is then in both, or in neither —
+            # never in the ledger alone, which would read as deleted.
+            known = list(SyncState.objects.filter(spec_key=spec.key).values_list("object_id", flat=True))
             alive = {str(pk) for pk in spec.model._default_manager.values_list("pk", flat=True)}
-            for object_id in [o for o in known.iterator(chunk_size=2000) if o not in alive]:
+            for object_id in [o for o in known if o not in alive]:
+                if spec.model._default_manager.filter(pk=object_id).exists():
+                    continue  # restored or re-created meanwhile: not ours to remove
                 if self.dry_run:
                     stats.removed += 1
                     continue

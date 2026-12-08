@@ -253,3 +253,17 @@ def test_orphans_are_only_counted_in_a_dry_run(office, graph):
     assert office.writes() == []
     assert {r.key: r.removed for r in results}["booking"] == 1
     assert SyncState.objects.filter(spec_key="booking").exists()
+
+
+def test_a_record_missed_by_the_table_scan_is_not_removed(office, graph, monkeypatch):
+    # Live sync may push a new booking between the two reads of the orphan
+    # scan; whatever the scan believes, a record that exists is never removed.
+    from bookings.models import Booking
+
+    _load(office)
+    real = Booking._default_manager.values_list
+    monkeypatch.setattr(Booking._default_manager, "values_list",
+                        lambda *a, **kw: real(*a, **kw).none())
+    results = Syncer(office).remove_orphans(["booking"])
+    assert {r.key: r.removed for r in results}["booking"] == 0
+    assert str(graph["booking"].pk) in office.store["Booking"]
