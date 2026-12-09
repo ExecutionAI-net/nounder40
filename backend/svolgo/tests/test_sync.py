@@ -291,6 +291,51 @@ def test_ordinary_addresses_pass_the_office_check():
         assert email(good) == good.strip()
 
 
+@pytest.mark.parametrize("bad", ["+39 338144447133814444", "333 123 4567 / 02 1234567", "tel. 333 1234567"])
+def test_a_phone_the_office_refuses_is_left_out_not_the_person(office, graph, bad):
+    # Frappe's Phone check (20 characters at most, digits and + - ( ) . , * #
+    # _ and spaces only) refuses the whole Contact with a 417: seen on a
+    # number typed twice in a row.
+    from svolgo.registry import phone
+
+    assert phone(bad) == ""
+    student = graph["student"]
+    student.phone = bad
+    student.save()
+    _load(office, keys=["school", "student"])
+    contact = next(c for c in office.store[CONTACT].values() if c.get("danza_student_id") == str(student.pk))
+    assert not contact.get("phone_nos")
+    assert contact["first_name"] == student.first_name
+
+
+def test_ordinary_phones_pass_the_office_check():
+    from svolgo.registry import phone
+
+    for good in ("+39 333 1234567", "(02) 123-4567", " 3331234567 ", "+39 02.1234.5678"):
+        assert phone(good) == good.strip()
+
+
+def test_a_contact_name_the_office_cannot_number_goes_up_under_our_id(office, graph):
+    # The office names a Contact after the person and can pick, for a second
+    # "Núria", a numbered name it already holds (409). The person goes up all
+    # the same, under a name made unique with our id, and keeps her own name.
+    student = graph["student"]
+    full = f"{student.first_name} {student.last_name}".strip()
+    office.clashing_contact_names.add(full)
+    _load(office, keys=["school", "student"])
+
+    state = SyncState.objects.get(spec_key="student", object_id=str(student.pk))
+    contact = office.store[CONTACT][state.svolgo_name]
+    assert state.svolgo_name != full
+    assert contact["first_name"] == student.first_name
+    assert (contact.get("last_name") or "") == (student.last_name or "")
+    assert contact["danza_student_id"] == str(student.pk)
+
+    office.calls.clear()  # and the next run finds it, sending nothing
+    _load(office, keys=["school", "student"])
+    assert office.writes() == []
+
+
 def test_a_status_the_choices_no_longer_list_goes_up_empty(office, graph):
     # A ShopOrder "completed" exists in old data, outside ShopOrder.Status:
     # the office's Select refuses it, so it is sent empty and the order goes up.

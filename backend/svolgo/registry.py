@@ -82,6 +82,18 @@ def email(value: Any) -> str:
     return value if EMAIL_PATTERN.fullmatch(value) else ""
 
 
+# Frappe's own test (frappe.utils.PHONE_NUMBER_PATTERN, v16, read with
+# `match` and so anchored at both ends): a number it refuses fails the whole
+# record with a 417, so it is not sent at all ("+39 338144447133814444", a
+# number typed twice in a row — seen in the platform's data).
+PHONE_PATTERN = re.compile(r"[0-9 +_\-,.*#()]{1,20}")
+
+
+def phone(value: Any) -> str:
+    value = (value or "").strip()
+    return value if PHONE_PATTERN.fullmatch(value) else ""
+
+
 def text(value: Any) -> str:
     return "" if value is None else str(value)
 
@@ -295,7 +307,7 @@ def _school(obj, links):
         f"{P}school_id": str(obj.pk),
         f"{P}slug": obj.slug,
         f"{P}email": email(obj.email),
-        f"{P}phone": obj.phone,
+        f"{P}phone": phone(obj.phone),
         f"{P}address": ", ".join(p for p in (obj.address, getattr(obj, "address_line2", "")) if p),
         f"{P}city": obj.city,
         f"{P}province": obj.province,
@@ -317,7 +329,7 @@ def _student(obj, links):
         "first_name": first_name_of(obj.first_name, obj.name, obj.email),
         "last_name": obj.last_name,
         "email": email(obj.email),
-        "phone": obj.phone,
+        "phone": phone(obj.phone),
         "company_name": obj.school.name if obj.school_id else "",
         f"{P}student_id": str(obj.pk),
         f"{P}is_student": 1,
@@ -339,7 +351,7 @@ def _teacher(obj, links):
         "first_name": first_name_of(obj.first_name, obj.name, obj.email),
         "last_name": obj.last_name,
         "email": email(obj.email),
-        "phone": obj.phone,
+        "phone": phone(obj.phone),
         f"{P}teacher_id": str(obj.pk),
         f"{P}is_teacher": flag(obj.active),
         f"{P}address": obj.address,
@@ -362,7 +374,7 @@ LOCATION_FIELDS = [
 
 def _location(obj, links):
     return {
-        "title": obj.name, "school": links.org(obj.school), "address": obj.address, "phone": obj.phone,
+        "title": obj.name, "school": links.org(obj.school), "address": obj.address, "phone": phone(obj.phone),
         "google_maps_url": obj.google_maps_url, "directions": obj.directions, "created_at": dt(obj.created_at),
     }
 
@@ -811,7 +823,7 @@ REFERRER_FIELDS = [
 
 
 def _referrer(obj, links):
-    return {"title": person_name(obj), "email": email(obj.email), "phone": obj.phone, "active": flag(obj.active)}
+    return {"title": person_name(obj), "email": email(obj.email), "phone": phone(obj.phone), "active": flag(obj.active)}
 
 
 PRODUCT_FIELDS = [
