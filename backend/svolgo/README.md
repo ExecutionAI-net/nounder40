@@ -69,6 +69,16 @@ on them, so they are computed by the page's own code
 - **In bulk** they are computed a chunk at a time (`Spec.prepare`), so a run
   costs a fixed number of queries per 500 lessons, not some per lesson.
 
+## A payment's first-purchase badge
+
+A `Payment` also carries the badge of Pagamenti (`first_purchase`: "Primo
+acquisto Singola", "Primo acquisto Pacchetto", "Primo pacchetto dopo
+Singola"), computed by the page's own rule
+(`commerce/report_views._first_purchases`) a chunk at a time. It depends on
+the student's other purchases at that school, so a payment saved or deleted
+sends her other payments there again (`signals.on_payment_change`); those
+whose badge did not move are skipped by their unchanged payload.
+
 ## Adding a field to a type the office already has
 
 The office drops a field it does not have **without an error**, and the ledger

@@ -773,7 +773,37 @@ def _payment_fields():
         Field("stripe_payment_id", "Data", "Stripe payment ID"),
         Field("invoice_url", "Data", "Invoice", options="URL"),
         Field("paid_at", "Datetime", "Date", in_list_view=True),
+        Field("first_purchase", "Select", "First purchase", "\n" + "\n".join(FIRST_PURCHASE_LABELS.values()),
+              in_standard_filter=True),
     ]
+
+
+# The badge of Pagamenti (Carlo, 2026-12-09), as the page shows it in Italian:
+# the office's users filter on it, a code would mean nothing to them.
+FIRST_PURCHASE_LABELS = {
+    "single": "Primo acquisto Singola",
+    "package": "Primo acquisto Pacchetto",
+    "package_after_single": "Primo pacchetto dopo Singola",
+}
+FIRST_PURCHASE_ATTR = "_svolgo_first_purchase"
+
+
+def _prepare_payments(payments: list) -> None:
+    """The badges of a whole chunk in one read of the students' histories
+    (the page's own rule, commerce/report_views._first_purchases); a badge
+    depends on the student's other purchases, so it is never stored."""
+    from commerce.report_views import _first_purchases
+
+    students = {p.student_id for p in payments if p.student_id}
+    badges = _first_purchases(student_ids=students) if students else {}
+    for payment in payments:
+        setattr(payment, FIRST_PURCHASE_ATTR, badges.get(payment.pk))
+
+
+def _first_purchase_of(obj) -> str:
+    if not hasattr(obj, FIRST_PURCHASE_ATTR):  # a single push: not prepared
+        _prepare_payments([obj])
+    return FIRST_PURCHASE_LABELS.get(getattr(obj, FIRST_PURCHASE_ATTR), "")
 
 
 def _payment(obj, links):
@@ -786,7 +816,7 @@ def _payment(obj, links):
         "payment_method": obj.payment_method, "referral_school": links.org(obj.referral_school),
         "referral_commission": num(obj.referral_commission), "credit_grant": links.record(obj.manual_grant),
         "stripe_payment_id": obj.stripe_payment_id, "invoice_url": obj.invoice_url,
-        "paid_at": dt(obj.created_at),
+        "paid_at": dt(obj.created_at), "first_purchase": _first_purchase_of(obj),
     }
 
 
@@ -1053,6 +1083,7 @@ def _build_specs() -> list[Spec]:
         Spec("payment", "commerce.Transaction", "Payment", "module", _payment,
              deps=lambda o: _nonnull(o.school, o.student, o.referral_school, o.manual_grant),
              select_related=("school", "student", "referral_school", "manual_grant"),
+             prepare=_prepare_payments,
              module=m(_payment_fields(), "Payment", "Money received (Danza Classica).")),
         Spec("discount_code", "commerce.DiscountCode", "Discount Code", "module", _discount,
              deps=lambda o: _nonnull(o.school), select_related=("school",),
