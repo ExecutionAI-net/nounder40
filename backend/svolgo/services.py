@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Callable, Iterable
 
 from django.conf import settings
@@ -45,6 +46,7 @@ from .schema import CONTACT, FIELD_PREFIX, ORGANIZATION
 logger = logging.getLogger(__name__)
 
 MAX_DEP_DEPTH = 8
+CHUNK = 500  # records read (and prepared) at a time in a bulk run
 # Failures that are about the connection, not about one record: a run stops
 # on them instead of logging the same refusal a thousand times.
 SYSTEMIC = (AuthError, PermissionDenied, Unavailable)
@@ -64,6 +66,17 @@ def get_client() -> SvolgoClient:
     if not is_configured():
         raise RuntimeError("Svolgo is not configured: set SVOLGO_BASE_URL, SVOLGO_API_KEY, SVOLGO_API_SECRET")
     return SvolgoClient(settings.SVOLGO_BASE_URL, settings.SVOLGO_API_KEY, settings.SVOLGO_API_SECRET)
+
+
+def forget_sent(doctypes: Iterable[str]) -> int:
+    """Have every record of these office types sent again on the next run.
+
+    For a type that gained a field: the office drops a field it does not have
+    *without an error*, so a record pushed between the deploy that added the
+    field here and the schema run that added it there is in the ledger as up
+    to date, and is not. Blanking the hash is enough -- the record keeps its
+    office name, so the next run updates it in place."""
+    return SyncState.objects.filter(svolgo_doctype__in=list(doctypes)).exclude(payload_hash="").update(payload_hash="")
 
 
 def payload_hash(payload: dict) -> str:
@@ -222,7 +235,19 @@ class Syncer:
         if current is not None:
             self.client.update(CONTACT, current["name"], data)
             return current["name"], "updated"
-        created = self.client.insert(CONTACT, {"doctype": CONTACT, **data})
+        try:
+            created = self.client.insert(CONTACT, {"doctype": CONTACT, **data})
+        except Conflict:
+            # The office names a Contact after the person ("Núria", then
+            # "Núria-1", …) and can pick, for a new one, a numbered name it
+            # already holds: 409 on a second Núria (seen on the real office),
+            # the same at every retry. So she goes up under a name made unique
+            # with our id, and gets her own last name back at once: the office
+            # shows `full_name`, rebuilt on save, not the record's name.
+            last_name = data.get("last_name") or ""
+            tagged = {**data, "last_name": f"{last_name} {str(data[spec.id_field])[:8]}".strip()}
+            created = self.client.insert(CONTACT, {"doctype": CONTACT, **tagged})
+            self.client.update(CONTACT, created["name"], {"last_name": last_name})
         return created["name"], "created"
 
     def _write_organization(self, school, payload: dict, state: SyncState) -> tuple[str, str]:
@@ -409,7 +434,7 @@ class Syncer:
         qs = spec.queryset()
         if limit:
             qs = qs[:limit]
-        for obj in qs.iterator(chunk_size=500):
+        for obj in _prepared(spec, qs.iterator(chunk_size=CHUNK)):
             state = states.get(str(obj.pk))
             try:
                 deps_ready = self.dry_run or all(dep is None or self.is_synced(dep) for dep in spec.deps(obj))
@@ -473,6 +498,23 @@ class Syncer:
         for obj, _payload, _digest in batch:
             self._names[(spec.key, str(obj.pk))] = str(obj.pk)
         stats.created += len(batch)
+
+
+def _prepared(spec: Spec, objs):
+    """The records of a bulk run, each chunk first through `spec.prepare`
+    (what its payloads need computed in one go), in the same order."""
+    if spec.prepare is None:
+        yield from objs
+        return
+    objs = iter(objs)
+    while chunk := list(islice(objs, CHUNK)):
+        try:
+            spec.prepare(chunk)
+        except Exception:
+            # Not the end of the run: each record then prepares itself, and
+            # the one that cannot fails alone, like any other bad record.
+            logger.exception("svolgo: preparing %d %s record(s) failed; building them one by one", len(chunk), spec.key)
+        yield from chunk
 
 
 def _contact_channels(current: dict | None, email: str, phone: str) -> dict:

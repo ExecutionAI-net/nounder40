@@ -19,7 +19,11 @@ def compute_lesson_fee(plan, *, lesson_type_id, students_count, rate=_LOOKUP) ->
     """`rate`: the plan's CompensationPlanRate for this lesson type, or None
     for none, when the caller already has them (the Reports page indexes
     them once for its 500 rows); left out, it is looked up here."""
-    if rate is _LOOKUP:
+    if getattr(plan, "frozen", False):
+        # Terms a lesson was held at (catalog.lesson_terms.FrozenPlan): they
+        # already are the ones of its lesson type
+        rate = None
+    elif rate is _LOOKUP:
         rate = None
         if lesson_type_id:
             rate = CompensationPlanRate.objects.filter(plan=plan, lesson_type_id=lesson_type_id).first()
@@ -161,6 +165,7 @@ def compensation_rows(teacher, school, start, end):
     TeacherCompensationOverviewView (the teacher's own page), so the two
     sides always agree on what a pinned set pays."""
     from bookings.models import Attendance
+    from catalog.lesson_terms import plan_of
     from catalog.models import Lesson
     from teachers.models import TeacherSchool
 
@@ -212,7 +217,9 @@ def compensation_rows(teacher, school, start, end):
         lead = members[0]
         # Il piano assegnato al singolo orario (scheda classe) vince sul
         # piano di default del collegamento insegnante-scuola
-        plan = lead.compensation_plan or link_plan
+        # -- and a lesson already held keeps the terms it was held at, whatever
+        # the plan says today (catalog/lesson_terms.py)
+        plan = plan_of(lead, lead.compensation_plan or link_plan)
         students_count = sum(present_by_lesson.get(lesson.id, 0) for lesson in members)
         fee = compute_lesson_fee(plan, lesson_type_id=lead.lesson_type_id, students_count=students_count) if plan else 0.0
         has_bonus = bool(plan and plan.bonus_threshold is not None and students_count > plan.bonus_threshold)

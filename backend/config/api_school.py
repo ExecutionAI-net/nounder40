@@ -14,6 +14,7 @@ from catalog.event_views import (
 )
 from commerce.report_views import (
     SchoolConcurrentGroupView,
+    SchoolLessonTermsRefreshView,
     SchoolReportsDetailedView,
     SchoolReportsPackagesView,
     SchoolReportsBookingsView,
@@ -131,6 +132,7 @@ urlpatterns = router.urls + [
     path("reports/", SchoolReportsView.as_view(), name="school-reports"),
     path("reports/detailed/", SchoolReportsDetailedView.as_view(), name="school-reports-detailed"),
     path("reports/concurrent-groups/", SchoolConcurrentGroupView.as_view(), name="school-reports-concurrent-groups"),
+    path("reports/lesson-terms/refresh/", SchoolLessonTermsRefreshView.as_view(), name="school-reports-lesson-terms-refresh"),
     path("reports/packages/", SchoolReportsPackagesView.as_view(), name="school-reports-packages"),
     path("reports/bookings/", SchoolReportsBookingsView.as_view(), name="school-reports-bookings"),
     path("reports/student-classes/", SchoolReportsStudentClassesView.as_view(), name="school-reports-student-classes"),

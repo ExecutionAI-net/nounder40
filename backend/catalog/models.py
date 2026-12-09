@@ -186,6 +186,14 @@ class Lesson(UUIDTimeStampedModel):
     email_info = models.TextField(blank=True, default="")
     # Per-lesson instruction language override — empty = inherit course.language
     language = models.CharField(max_length=8, blank=True, default="")
+    # What this lesson is paid at, frozen (Carlo, 2026-12-09): the room's cost
+    # and the compensation plan's terms as they were when the lesson was
+    # held, so that a room or a plan edited later moves the lessons still
+    # ahead and never the accounts already made. Written by
+    # catalog/lesson_terms.py only (never through the API), NULL until the
+    # first change that would have moved it -- see that module.
+    terms_snapshot = models.JSONField(null=True, blank=True, editable=False)
+    terms_frozen_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     class Meta:
         db_table = "lessons"

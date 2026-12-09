@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 
 LOCK_TIMEOUT = 300
 RECONCILE_LOCK_TIMEOUT = 6 * 3600
+# A lesson's figures move with every booking and every mark of a roll call:
+# they are sent once this many seconds after the first change (signals.py).
+LESSON_REFRESH_DELAY = 30
 
 
 class Busy(Exception):
@@ -82,6 +85,26 @@ def remove_record_task(self, spec_key: str, object_id: str):
         raise self.retry(exc=exc, countdown=min(60 * 2**self.request.retries, 3600))
     except SvolgoError as exc:
         logger.warning("svolgo: remove %s:%s refused: %s", spec_key, object_id, exc)
+
+
+@shared_task(ignore_result=True)
+def refresh_lesson_task(lesson_id: str | None = None, slot: list | None = None, skip: str | None = None):
+    """A lesson's figures moved without the lesson itself being saved -- a
+    booking, a roll call, a pin, a change on a concurrent lesson: send it
+    again, and with it the lessons concurrent with it (the lead of a pinned
+    set is paid on the students of every member). `slot` = [school_id,
+    teacher_id, date, start_time] as strings, for a lesson that is gone or a
+    pin; `skip`: the lesson whose own save already sent it."""
+    if not is_enabled():
+        return
+    from datetime import date, time
+
+    from .lesson_figures import concurrent_lesson_ids
+
+    where = (slot[0], slot[1], date.fromisoformat(slot[2]), time.fromisoformat(slot[3])) if slot else None
+    for pk in concurrent_lesson_ids(lesson_id=lesson_id, slot=where):
+        if str(pk) != skip:
+            push_record_task.delay("lesson", str(pk))
 
 
 @shared_task(ignore_result=True)

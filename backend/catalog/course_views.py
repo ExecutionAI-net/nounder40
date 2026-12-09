@@ -40,6 +40,7 @@ from bookings.services import (
 )
 
 from .realtime import broadcast_calendar_change, broadcast_calendar_refresh
+from .lesson_terms import CLEARED as TERMS_CLEARED
 from .models import Course, Lesson
 from .services import LESSON_FEED_ORDER, cascade_delete_course, date_in_school_closure
 
@@ -819,9 +820,9 @@ class SchoolCourseDetailView(APIView):
                     grouped.setdefault(idx, []).append(lesson.id)
 
             for idx, ids in grouped.items():
-                Lesson.objects.filter(id__in=ids).update(**build_update_dict(match_list[idx]))
+                Lesson.objects.filter(id__in=ids).update(**build_update_dict(match_list[idx]), **TERMS_CLEARED)
             for lesson, new_date, sched in shifted:
-                Lesson.objects.filter(id=lesson.id).update(date=new_date, **build_update_dict(sched))
+                Lesson.objects.filter(id=lesson.id).update(date=new_date, **build_update_dict(sched), **TERMS_CLEARED)
 
         # Window management — ALWAYS runs (new schedules and start/end date
         # changes must persist even when the school chose "update template only")
@@ -896,6 +897,8 @@ class SchoolCourseDetailView(APIView):
                     meta["online_link"] = sched.get("online_link") or ""
                 if "language" in sched:
                     meta["language"] = sched.get("language") or ""
+                if "compensation_plan_id" in meta:
+                    meta.update(TERMS_CLEARED)
                 if meta:
                     Lesson.objects.filter(id__in=[lsn.id for lsn in sched_lessons]).update(**meta)
 

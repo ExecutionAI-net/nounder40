@@ -332,7 +332,9 @@ class AttendanceStatusSerializer(serializers.ModelSerializer):
 class LessonSerializer(serializers.ModelSerializer):
     class Meta:
         model = Lesson
-        fields = "__all__"
+        # Everything but the frozen terms (catalog/lesson_terms.py): they hold
+        # a teacher's fee, and no client reads or writes them
+        exclude = ("terms_snapshot", "terms_frozen_at")
         extra_kwargs = {"school": {"required": False}}
 
 
