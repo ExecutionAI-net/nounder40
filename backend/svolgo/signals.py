@@ -161,6 +161,25 @@ def on_pin_change(sender, instance, raw=False, **kwargs):
         _queue_lesson_refresh(slot=slot)
 
 
+def on_payment_change(sender, instance, raw=False, **kwargs):
+    """A payment saved or deleted: the first-purchase badge of the student's
+    other payments at that school may move with it (her first one refunded,
+    a sale typed by hand with an earlier date). They are sent again; one whose
+    badge did not move is skipped by its unchanged payload."""
+    if raw or not is_enabled() or not instance.student_id:
+        return
+    pk, school_id, student_id = instance.pk, instance.school_id, instance.student_id
+
+    def queue():
+        from .tasks import push_record_task
+
+        others = sender._default_manager.filter(school_id=school_id, student_id=student_id).exclude(pk=pk)
+        for other in others.values_list("pk", flat=True):
+            push_record_task.delay("payment", str(other))
+
+    transaction.on_commit(queue)
+
+
 def on_attendance_change(sender, instance, raw=False, **kwargs):
     """Attendance is mirrored on its Booking (status, burns credit, marked at)."""
     if raw or not is_enabled() or not instance.booking_id:
@@ -175,6 +194,9 @@ def connect() -> None:
         pre_delete.connect(before_delete, sender=spec.model, dispatch_uid=f"svolgo.pre_delete.{spec.key}")
     post_save.connect(on_attendance_change, sender="bookings.Attendance", dispatch_uid="svolgo.attendance.save")
     post_delete.connect(on_attendance_change, sender="bookings.Attendance", dispatch_uid="svolgo.attendance.delete")
+    # A payment's first-purchase badge follows the student's other payments
+    post_save.connect(on_payment_change, sender="commerce.Transaction", dispatch_uid="svolgo.first_purchase.save")
+    post_delete.connect(on_payment_change, sender="commerce.Transaction", dispatch_uid="svolgo.first_purchase.delete")
     # A lesson's figures (lesson_figures.py) follow records other than the lesson
     for label in ("bookings.Booking", "bookings.Attendance"):
         post_save.connect(on_lesson_figures_change, sender=label, dispatch_uid=f"svolgo.figures.save.{label}")
