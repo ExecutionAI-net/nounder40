@@ -654,6 +654,11 @@ function SchoolReportsPageInner() {
   // the server (the school's choice, Compensation follows it)
   const [pinning, setPinning] = useState<string | null>(null)
   const [pinError, setPinError] = useState<string | null>(null)
+  // "Recalculate at current values": lessons already held are paid at the
+  // room cost and plan terms of then; this rewrites the period in the date filter
+  const [recalcBusy, setRecalcBusy] = useState(false)
+  const [recalcNote, setRecalcNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [lReload, setLReload] = useState(0)
 
   // Student filters
   const [sFilterFrom, setSFilterFrom] = useState('')
@@ -727,7 +732,7 @@ function SchoolReportsPageInner() {
       .then(res => { if (id === lRequest.current) { setLessonsData(res.lessons); lLoadedKey.current = key } })
       .catch(() => { if (id === lRequest.current) setError(t('error')) })
       .finally(() => { if (id === lRequest.current) setLLoading(false) })
-  }, [activeTab, filterFrom, filterTo, t])
+  }, [activeTab, filterFrom, filterTo, t, lReload])
 
   // lazy load tab pacchetti
   useEffect(() => {
@@ -1095,6 +1100,26 @@ function SchoolReportsPageInner() {
       setPinError(t('pinFailed', { status: err instanceof ApiError ? String(err.status) : '—' }))
     } finally {
       setPinning(null)
+    }
+  }
+
+  const recalcTerms = async () => {
+    if (!filterFrom || !filterTo || filterFrom > filterTo) return
+    if (!window.confirm(t('recalcTermsConfirm', { from: fmtDay(filterFrom), to: fmtDay(filterTo) }))) return
+    setRecalcBusy(true)
+    setRecalcNote(null)
+    try {
+      const res = await apiFetch<{ updated: number }>('/school/reports/lesson-terms/refresh/', {
+        method: 'POST', body: JSON.stringify({ from: filterFrom, to: filterTo }),
+      })
+      setRecalcNote({ ok: true, text: t('recalcTermsDone', { count: res.updated }) })
+      // read the period again: its figures have moved
+      lLoadedKey.current = null
+      setLReload(n => n + 1)
+    } catch (err) {
+      setRecalcNote({ ok: false, text: t('recalcTermsFailed', { status: err instanceof ApiError ? String(err.status) : '—' }) })
+    } finally {
+      setRecalcBusy(false)
     }
   }
 
@@ -1530,6 +1555,11 @@ function SchoolReportsPageInner() {
                   <p className="mt-2 text-xs text-gray-500">{t('futureEstimateHint')}</p>
                 )}
                 {pinError && <p className="mt-2 text-xs text-red-600" role="alert">{pinError}</p>}
+                {recalcNote && (
+                  <p className={`mt-2 text-xs ${recalcNote.ok ? 'text-green-700' : 'text-red-600'}`} role={recalcNote.ok ? 'status' : 'alert'}>
+                    {recalcNote.text}
+                  </p>
+                )}
               </div>
 
               {/* No overflow-hidden here: the "Columns" menu drops over the table and
@@ -1558,6 +1588,16 @@ function SchoolReportsPageInner() {
                         : 'border-gray-200 text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
                     >
                       {t('mergeConcurrent')}
+                    </button>
+                  </Tooltip>
+                  <Tooltip align="right" text={filterFrom && filterTo ? t('recalcTermsHint') : t('recalcTermsNeedsPeriod')}>
+                    <button
+                      type="button"
+                      onClick={recalcTerms}
+                      disabled={recalcBusy || !filterFrom || !filterTo || filterFrom > filterTo}
+                      className="text-sm px-3 py-1.5 rounded-lg border border-gray-200 text-gray-500 hover:text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                    >
+                      {recalcBusy ? t('loading') : t('recalcTerms')}
                     </button>
                   </Tooltip>
                   {filteredLessons.length > 0 && (

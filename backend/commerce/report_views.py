@@ -2,6 +2,7 @@
 payments, 7.17 lesson/student analytics)."""
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
@@ -312,9 +313,10 @@ class SchoolReportsDetailedView(APIView):
         out the lessons just held. A future lesson (date after today) is an
         estimate: its fee is the plan at the students booked so far, its
         revenue the credits they consumed, its status `scheduled`."""
-        from bookings.models import Attendance, Booking
         from catalog.models import Lesson
-        from teachers.models import TeacherSchool
+        from teachers.services import frozen_group_keys, lesson_display_name
+
+        from .lesson_figures import lesson_figures
 
         # ── Lessons ──
         today_d = date.today()
@@ -332,12 +334,6 @@ class SchoolReportsDetailedView(APIView):
         open_ahead = bool(date_from and not date_to)
         order = ("date", "start_time") if open_ahead else ("-date", "-start_time")
         lessons_qs = lessons_qs.select_related(*related).order_by(*order)[:self.MAX_LESSON_ROWS + 1]
-        plan_by_teacher = {
-            str(link.teacher_id): link.compensation_plan
-            for link in TeacherSchool.objects.filter(school_id=school_id).select_related("compensation_plan")
-        }
-        from teachers.models import CompensationPlanRate
-        from teachers.services import compute_lesson_fee, lesson_display_name
 
         lessons_list = list(lessons_qs)
         # One row past the cap tells truncation apart from a period of
@@ -353,111 +349,17 @@ class SchoolReportsDetailedView(APIView):
                 .exclude(id__in=[lesson.id for lesson in lessons_list])
                 .select_related(*related)
             )
-        # The per-type rates of every plan the rows may use, in one query
-        # (before: one query per row, up to 500)
-        plan_ids = {plan.id for plan in plan_by_teacher.values() if plan} | {
-            lesson.compensation_plan_id for lesson in lessons_list if lesson.compensation_plan_id
-        }
-        rate_index = {
-            (rate.plan_id, rate.lesson_type_id): rate
-            for rate in CompensationPlanRate.objects.filter(plan_id__in=plan_ids)
-        }
 
-        # ── Incasso per lezione (regola A, decisa con Carlo) ──
-        # Valore credito = prezzo realmente pagato ÷ crediti totali del
-        # pacchetto d'origine. Conta il credito CONSUMATO (presente, no-show,
-        # cancellata fuori policy); il rimborsato no; gratis/regali = 0.
-        lesson_ids = [lesson.id for lesson in lessons_list]
-        consumed_bookings = list(
-            Booking.objects.filter(lesson_id__in=lesson_ids, credits_deducted__gt=0)
-            .exclude(status="cancelled", credit_refunded=True)
-            .select_related("student_package__package")
-        )
-        # Importi pagati in un'unica query (Transaction è già importato in testa)
-        stripe_ids = {
-            b.student_package.stripe_payment_id
-            for b in consumed_bookings
-            if b.student_package_id and b.student_package.stripe_payment_id
-        }
-        paid_by_stripe_id = {
-            tx.stripe_payment_id: float(tx.amount)
-            for tx in Transaction.objects.filter(stripe_payment_id__in=stripe_ids)
-        }
-
-        unit_value_cache: dict = {}
-
-        def package_unit_value(sp):
-            """€ per credito del pacchetto acquistato; None = non determinabile
-            (illimitato: crediti totali 0 con prezzo > 0 → warning)."""
-            if sp.id in unit_value_cache:
-                return unit_value_cache[sp.id]
-            paid = paid_by_stripe_id.get(sp.stripe_payment_id) if sp.stripe_payment_id else None
-            if paid is None and sp.package_id:
-                paid = float(sp.package.price or 0)
-            if paid is None:
-                paid = 0.0
-            credits_total = float(sp.credits_total or 0)
-            value = (paid / credits_total) if credits_total > 0 else (None if paid > 0 else 0.0)
-            unit_value_cache[sp.id] = value
-            return value
-
-        # Conteggi presenze/assenze/cancellazioni in 2 query aggregate
-        # (prima erano 3 query per ognuna delle 500 righe)
-        att_counts: dict = {}
-        for row in (
-            Attendance.objects.filter(lesson_id__in=lesson_ids)
-            .values("lesson_id", "status").annotate(n=Count("id"))
-        ):
-            att_counts.setdefault(row["lesson_id"], {})[row["status"]] = row["n"]
-        cancelled_counts = {
-            row["lesson_id"]: row["n"]
-            for row in Booking.objects.filter(lesson_id__in=lesson_ids, status="cancelled")
-            .values("lesson_id").annotate(n=Count("id"))
-        }
-
-        revenue_by_lesson: dict = {}
-        warning_by_lesson: dict = {}
-        for b in consumed_bookings:
-            key = b.lesson_id
-            sp = b.student_package
-            if sp is None:
-                continue  # lezione gratuita / senza pacchetto: incasso 0
-            unit = package_unit_value(sp)
-            if unit is None:
-                warning_by_lesson[key] = True  # pacchetto illimitato
-                continue
-            revenue_by_lesson[key] = revenue_by_lesson.get(key, 0.0) + float(b.credits_deducted) * unit
+        # Plan, fee, revenue, room, profit and the attendance counts of every
+        # row: commerce/lesson_figures, the one place for these rules (the
+        # mirror into the Svolgo office sends the same numbers)
+        figures = lesson_figures(lessons_list, today=today_d)
 
         lesson_rows = []
-        plan_by_lesson: dict = {}  # for the concurrent groups below
         for lesson in lessons_list:
             name = lesson_display_name(lesson) or "—"
-            # Piano dell'orario (scheda classe) → fallback piano insegnante-scuola;
-            # nessuno per una lezione esplicitamente senza insegnante (Lesson.no_teacher)
-            plan = (
-                None if lesson.no_teacher
-                else lesson.compensation_plan or plan_by_teacher.get(str(lesson.teacher_id))
-            )
-            plan_by_lesson[lesson.id] = plan
-            attended = att_counts.get(lesson.id, {}).get("present", 0)
-            is_cancelled = lesson.status == "cancelled"
-            is_future = lesson.date > today_d
-            # Lezione annullata: niente compenso, niente sala, niente ricavo.
-            # Lezione futura: stima del compenso sulle allieve prenotate finora
-            compensation_fee = (
-                compute_lesson_fee(
-                    plan, lesson_type_id=lesson.lesson_type_id,
-                    students_count=lesson.current_bookings if is_future else attended,
-                    rate=rate_index.get((plan.id, lesson.lesson_type_id)),
-                )
-                if plan and not is_cancelled else None
-            )
-            revenue = round(revenue_by_lesson.get(lesson.id, 0.0), 2)
-            room_cost = float(lesson.room.cost or 0) if lesson.room_id else 0.0
-            profit = (
-                None if is_cancelled
-                else round(revenue - room_cost - float(compensation_fee or 0), 2)
-            )
+            fig = figures[lesson.id]
+            plan = fig.plan
             # "scheduled" vale solo per le future: una lezione passata non
             # annullata è di fatto svolta (per Carlo)
             display_status = (
@@ -477,33 +379,31 @@ class SchoolReportsDetailedView(APIView):
                 "teacher_id": str(lesson.teacher_id) if lesson.teacher_id else None,
                 "room": lesson.room.name if lesson.room_id else "—",
                 "room_id": str(lesson.room_id) if lesson.room_id else None,
-                "room_cost": lesson.room.cost if lesson.room_id else None,
+                # at the cost the lesson pays it at: frozen once held
+                "room_cost": Decimal(str(fig.room_cost)).quantize(Decimal("0.01")) if fig.room_key else None,
                 "location": lesson.room.location.name if lesson.room_id and lesson.room.location_id else "—",
                 "location_id": str(lesson.room.location_id) if lesson.room_id and lesson.room.location_id else None,
                 "compensation_plan": plan.name if plan else "—",
                 "compensation_plan_id": str(plan.id) if plan else None,
-                "compensation_fee": compensation_fee,
-                "revenue": revenue,
-                "profit": profit,
-                "revenue_warning": bool(warning_by_lesson.get(lesson.id)),
+                "compensation_fee": fig.compensation_fee,
+                "revenue": fig.revenue,
+                "profit": fig.profit,
+                "revenue_warning": fig.revenue_warning,
                 "capacity": lesson.max_capacity,
                 "booked": lesson.current_bookings,
-                "attended": attended,
-                "no_shows": att_counts.get(lesson.id, {}).get("no_show", 0),
-                "cancelled": cancelled_counts.get(lesson.id, 0),
+                "attended": fig.attended,
+                "no_shows": fig.no_shows,
+                "cancelled": fig.cancelled,
                 "status": display_status,
                 "concurrent_key": None,  # set below when the lesson has a twin
             })
-        from teachers.services import frozen_group_keys
-
         concurrent = self._concurrent_groups(
-            lessons_list, lesson_rows, plan_by_lesson, rate_index, today_d,
-            frozen_group_keys(school_id, start=date_from, end=date_to),
+            lessons_list, lesson_rows, figures, frozen_group_keys(school_id, start=date_from, end=date_to),
         )
         return {"rows": lesson_rows, "concurrent": concurrent, "truncated": truncated}
 
     @staticmethod
-    def _concurrent_groups(lessons, rows, plan_by_lesson, rate_index, today_d, frozen_keys=frozenset()) -> dict:
+    def _concurrent_groups(lessons, rows, figures, frozen_keys=frozenset()) -> dict:
         """The Lessons tab's "merge concurrent lessons" switch (Carlo,
         2026-09-28). A class held in the room and streamed on Zoom at the same
         time is two Lesson rows -- same day, same start time, same teacher --
@@ -518,7 +418,7 @@ class SchoolReportsDetailedView(APIView):
         (`frozen`, catalog.ConcurrentLessonGroup, SchoolConcurrentGroupView):
         then the page merges it whatever the switch says, and the payout
         follows (teachers/services.compensation_rows)."""
-        from teachers.services import compute_lesson_fee, concurrent_key, sort_concurrent
+        from teachers.services import concurrent_key
 
         by_id = {row["id"]: row for row in rows}
         groups: dict = {}
@@ -531,29 +431,15 @@ class SchoolReportsDetailedView(APIView):
         for key, members in groups.items():
             if len(members) < 2:
                 continue
-            # The lesson that ran leads: its plan, its room, its name first
-            # (teachers/services.sort_concurrent, the rule Compensation uses too)
-            members = sort_concurrent(members)
-            lead = members[0]
+            # The lead lesson, the one fee and the rooms paid once:
+            # commerce/lesson_figures.Figures.concurrent_set
+            unit = figures.concurrent_set(members)
+            members, lead, held = unit.members, unit.lead, unit.held
             member_rows = [by_id[str(lesson.id)] for lesson in members]
             for row in member_rows:
                 row["concurrent_key"] = key
-            held = [lesson for lesson in members if lesson.status != "cancelled"]
             attended = sum(row["attended"] for row in member_rows)
-            # A set still ahead is an estimate on everyone booked so far
-            students = sum(row["booked"] for row in member_rows) if lead.date > today_d else attended
-            plan = plan_by_lesson.get(lead.id)
-            fee = (
-                compute_lesson_fee(
-                    plan, lesson_type_id=lead.lesson_type_id, students_count=students,
-                    rate=rate_index.get((plan.id, lead.lesson_type_id)),
-                )
-                if plan and held else None
-            )
-            # A cancelled twin's room stays out of the cost, as its own row
-            # keeps it out of the profit; all cancelled: the rooms, for the record
-            rooms = {lesson.room_id: lesson.room for lesson in (held or members) if lesson.room_id}
-            room_cost = round(sum(float(room.cost or 0) for room in rooms.values()), 2)
+            fee, rooms, room_cost = unit.compensation_fee, unit.rooms, unit.room_cost
             revenue = round(sum(float(row["revenue"]) for row in member_rows), 2)
             names: list = []
             for row in member_rows:
@@ -567,14 +453,14 @@ class SchoolReportsDetailedView(APIView):
                 "room_cost": room_cost if rooms else None,
                 "compensation_fee": fee,
                 "revenue": revenue,
-                "profit": None if not held else round(revenue - room_cost - float(fee or 0), 2),
+                "profit": unit.profit,
                 "revenue_warning": any(row["revenue_warning"] for row in member_rows),
                 "capacity": sum(row["capacity"] for row in member_rows),
                 "booked": sum(row["booked"] for row in member_rows),
                 "attended": attended,
                 "no_shows": sum(row["no_shows"] for row in member_rows),
                 "cancelled": sum(row["cancelled"] for row in member_rows),
-                "status": "cancelled" if not held else "completed" if lead.date < today_d else lead.status,
+                "status": "cancelled" if not held else "completed" if lead.date < figures.today else lead.status,
                 "concurrent_key": key,
                 "frozen": key in frozen_keys,
             }
@@ -767,6 +653,38 @@ class SchoolConcurrentGroupView(APIView):
             school_id=school_id, teacher_id=teacher_id, date=day, start_time=start_time
         ).delete()
         return Response({"key": ConcurrentLessonGroup.key_for(day, start_time, teacher_id), "frozen": False})
+
+
+class SchoolLessonTermsRefreshView(APIView):
+    """POST {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"} -- recalculate the
+    lessons already held in that period at the room costs and compensation
+    plans as they are NOW (Carlo, 2026-12-09). A lesson held is otherwise
+    paid at the terms it was held at, whatever is edited later
+    (catalog/lesson_terms.py); this is the school's way to say "the value I
+    had typed was wrong" for a whole period, and it moves the teachers'
+    compensation of that period with it. Returns how many lessons it rewrote.
+    The school's own staff (or HQ via ?school=)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from catalog.lesson_terms import freeze_held_lessons
+
+        user = request.user
+        school_id = (
+            parse_uuid(request.query_params.get("school"), "school") if is_hq(user) else None
+        ) or user.active_school_id
+        if not school_id:
+            raise ValidationError({"school": "school is required"})
+        body = request.data if isinstance(request.data, dict) else {}
+        start = parse_date(body.get("from"), "from")
+        end = parse_date(body.get("to"), "to")
+        if not start or not end:
+            raise ValidationError({"from": "from and to are required"})
+        if start > end:
+            raise ValidationError({"from": "from is after to"})
+        updated = freeze_held_lessons(school_id, start=start, end=end, force=True)
+        return Response({"updated": updated})
 
 
 def _cost_str(cost):
