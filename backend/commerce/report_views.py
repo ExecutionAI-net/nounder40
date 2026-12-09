@@ -2,6 +2,7 @@
 payments, 7.17 lesson/student analytics)."""
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
@@ -378,7 +379,8 @@ class SchoolReportsDetailedView(APIView):
                 "teacher_id": str(lesson.teacher_id) if lesson.teacher_id else None,
                 "room": lesson.room.name if lesson.room_id else "—",
                 "room_id": str(lesson.room_id) if lesson.room_id else None,
-                "room_cost": lesson.room.cost if lesson.room_id else None,
+                # at the cost the lesson pays it at: frozen once held
+                "room_cost": Decimal(str(fig.room_cost)).quantize(Decimal("0.01")) if fig.room_key else None,
                 "location": lesson.room.location.name if lesson.room_id and lesson.room.location_id else "—",
                 "location_id": str(lesson.room.location_id) if lesson.room_id and lesson.room.location_id else None,
                 "compensation_plan": plan.name if plan else "—",
@@ -651,6 +653,38 @@ class SchoolConcurrentGroupView(APIView):
             school_id=school_id, teacher_id=teacher_id, date=day, start_time=start_time
         ).delete()
         return Response({"key": ConcurrentLessonGroup.key_for(day, start_time, teacher_id), "frozen": False})
+
+
+class SchoolLessonTermsRefreshView(APIView):
+    """POST {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"} -- recalculate the
+    lessons already held in that period at the room costs and compensation
+    plans as they are NOW (Carlo, 2026-12-09). A lesson held is otherwise
+    paid at the terms it was held at, whatever is edited later
+    (catalog/lesson_terms.py); this is the school's way to say "the value I
+    had typed was wrong" for a whole period, and it moves the teachers'
+    compensation of that period with it. Returns how many lessons it rewrote.
+    The school's own staff (or HQ via ?school=)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from catalog.lesson_terms import freeze_held_lessons
+
+        user = request.user
+        school_id = (
+            parse_uuid(request.query_params.get("school"), "school") if is_hq(user) else None
+        ) or user.active_school_id
+        if not school_id:
+            raise ValidationError({"school": "school is required"})
+        body = request.data if isinstance(request.data, dict) else {}
+        start = parse_date(body.get("from"), "from")
+        end = parse_date(body.get("to"), "to")
+        if not start or not end:
+            raise ValidationError({"from": "from and to are required"})
+        if start > end:
+            raise ValidationError({"from": "from is after to"})
+        updated = freeze_held_lessons(school_id, start=start, end=end, force=True)
+        return Response({"updated": updated})
 
 
 def _cost_str(cost):

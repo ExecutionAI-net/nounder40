@@ -53,11 +53,19 @@ on them, so they are computed by the page's own code
   concurrent lesson (one moved to another time leaves a set and joins
   another) queues the lesson once per burst, 30 s later
   (`signals._queue_lesson_refresh`). A room's cost, a plan's fees, the plan a
-  teacher is on, a plan deleted or a package's price move them too, rarely,
-  and for every lesson that teacher ever gave: those arrive with the nightly
-  reconcile, which sends every lesson whose payload differs. Until then a
-  deleted plan stays in the office, its removal refused while lessons link
-  to it; the reconcile sends the lessons first, then removes it.
+  teacher is on, a plan deleted or a package's price move them too, rarely:
+  those arrive with the nightly reconcile, which sends every lesson whose
+  payload differs. Until then a deleted plan stays in the office, its removal
+  refused while lessons link to it; the reconcile sends the lessons first,
+  then removes it.
+- **Lessons already held do not move with them.** The platform freezes what
+  a held lesson is paid at -- the room's cost, the plan's terms -- the moment
+  before a room or a plan changes (`catalog/lesson_terms.py`), so such a
+  change reaches only the lessons still ahead, here as on the page. This
+  module freezes nothing itself: it is sent the numbers. A frozen lesson
+  still links to its Compensation Plan record while the plan exists. The
+  school's "recalculate at current values" (Reports › Lessons) rewrites a
+  period on purpose; those lessons go up again with the nightly reconcile.
 - **In bulk** they are computed a chunk at a time (`Spec.prepare`), so a run
   costs a fixed number of queries per 500 lessons, not some per lesson.
 

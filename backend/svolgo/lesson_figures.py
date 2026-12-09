@@ -95,7 +95,7 @@ def compute(lessons) -> dict:
         held = lesson.status != "cancelled"
         out[lesson.pk] = Sent(
             plan=fig.plan if held else None,
-            room_cost=fig.room_cost if lesson.room_id else None,
+            room_cost=fig.room_cost if fig.room_key else None,
             compensation_fee=fig.compensation_fee,  # already None on a cancelled lesson
             revenue=fig.revenue,
             revenue_incomplete=fig.revenue_warning,
@@ -120,13 +120,34 @@ def compute(lessons) -> dict:
                     sent.compensation_fee = None
                 else:
                     sent.compensation_fee = unit.compensation_fee if member is unit.lead else 0.0
-            if member.room_id:
-                sent.room_cost = 0.0 if member.room_id in charged_rooms else float(member.room.cost or 0)
-                charged_rooms.add(member.room_id)
+            room_key = figures[member.pk].room_key
+            if room_key:
+                sent.room_cost = 0.0 if room_key in charged_rooms else figures[member.pk].room_cost
+                charged_rooms.add(room_key)
             sent.profit = lesson_profit(
                 sent.revenue, float(sent.room_cost or 0), sent.compensation_fee, cancelled=cancelled,
             )
+    _link_frozen_plans(out)
     return out
+
+
+def _link_frozen_plans(out: dict) -> None:
+    """A lesson already held is paid at frozen terms (catalog/lesson_terms):
+    its figures are computed on them, but the office links a Lesson to the
+    Compensation Plan RECORD. Point each at the plan as it stands -- none
+    once the plan is deleted. One query, and only when some are frozen."""
+    from uuid import UUID
+
+    from catalog.lesson_terms import is_frozen_plan
+    from teachers.models import CompensationPlan
+
+    frozen = {sent.plan.id for sent in out.values() if is_frozen_plan(sent.plan)}
+    if not frozen:
+        return
+    records = CompensationPlan.objects.in_bulk([UUID(plan_id) for plan_id in frozen])
+    for sent in out.values():
+        if is_frozen_plan(sent.plan):
+            sent.plan = records.get(UUID(sent.plan.id))
 
 
 def prepare(lessons) -> None:

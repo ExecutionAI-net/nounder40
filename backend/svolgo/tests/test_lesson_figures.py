@@ -386,19 +386,22 @@ def test_the_delayed_send_takes_the_concurrent_lessons_along(graph):
 
 def test_a_teachers_plan_deleted_is_put_right_by_the_nightly_reconcile(office, graph):
     """What is not sent live: the plan paying a lesson through the teacher's
-    link is no field of the lesson, so nothing tells the lesson it is gone."""
+    link is no field of the lesson, so nothing tells the lesson it is gone.
+    The lesson was held at that plan's terms and keeps its fee
+    (catalog/lesson_terms.py); only the link to the plan's record goes."""
     lesson = _held(graph)
     _load(office)
     plan_id = str(graph["plan"].pk)
-    assert office.store["Lesson"][str(lesson.pk)]["compensation_plan"] == plan_id
+    held_at = dict(office.store["Lesson"][str(lesson.pk)])
+    assert held_at["compensation_plan"] == plan_id and held_at["compensation_fee"]
     graph["plan"].delete()  # TeacherSchool.compensation_plan goes NULL; the lesson names no plan of its own
 
     with pytest.raises(ValidationFailed):  # during the day: the office's lessons still link to it
         Syncer(office).remove("compensation_plan", plan_id)
     Syncer(office).reconcile()  # the night: the lessons first, then the plan
     sent = office.store["Lesson"][str(lesson.pk)]
-    assert sent["compensation_plan"] is None and sent["compensation_fee"] is None
-    assert sent["profit"] == _row(graph, lesson)["profit"] == -14.0  # 6 − the room's 20, no fee
+    assert sent["compensation_plan"] is None and sent["compensation_fee"] == held_at["compensation_fee"]
+    assert sent["profit"] == _row(graph, lesson)["profit"] == held_at["profit"]  # as it was held
     assert plan_id not in office.store["Compensation Plan"]
 
 

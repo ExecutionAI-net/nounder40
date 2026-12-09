@@ -19,6 +19,10 @@ its accounts on them. So the rules live here, once:
   2026-12-08). A school that does not want it counted deletes the lesson or
   takes the room off it; while the lesson stands with its room, it counts.
 - **Profit**: revenue − room − compensation, on every lesson (`lesson_profit`).
+- **Frozen terms** (Carlo, 2026-12-09): a lesson already held is paid at the
+  room cost and the plan terms it was held at, not at today's -- a room or a
+  plan edited later moves the lessons still ahead only
+  (catalog/lesson_terms.py). `LessonFigures.plan` is then a `FrozenPlan`.
 - **A set of concurrent lessons** (the class in the room and its Zoom stream:
   same day, same start time, same teacher) is one hour of work when read
   together: one fee, the lead lesson's plan on the students of every member,
@@ -45,6 +49,7 @@ class LessonFigures:
     revenue: float
     revenue_warning: bool  # a credit of an unlimited package is not in `revenue`
     room_cost: float  # what the profit subtracts: 0.0 without a room
+    room_key: str | None  # which room is paid (frozen, it outlives the room): None without one
     profit: float | None  # None: cancelled, with no room and no revenue to count
     attended: int
     no_shows: int
@@ -60,7 +65,7 @@ class ConcurrentSet:
     held: list  # the members not cancelled
     plan: object | None  # the lead lesson's
     compensation_fee: float | None  # None: no plan, or every member is cancelled
-    rooms: dict  # room_id -> room, each once, a cancelled member's too
+    rooms: dict  # room key -> its cost, each once, a cancelled member's too
     room_cost: float
     profit: float | None  # on the revenue of every member
 
@@ -115,8 +120,13 @@ class Figures:
             if plan and held else None
         )
         # Each room once, a cancelled twin's too: it counts as on its own row
-        rooms = {lesson.room_id: lesson.room for lesson in members if lesson.room_id}
-        room_cost = round(sum(float(room.cost or 0) for room in rooms.values()), 2)
+        # (at the cost each lesson pays it at: frozen once held)
+        rooms: dict = {}
+        for lesson in members:
+            fig = self._by_lesson[lesson.id]
+            if fig.room_key:
+                rooms.setdefault(fig.room_key, fig.room_cost)
+        room_cost = round(sum(rooms.values()), 2)
         revenue = round(sum(self._by_lesson[lesson.id].revenue for lesson in members), 2)
         return ConcurrentSet(
             members=members, held=held, plan=plan, compensation_fee=fee, rooms=rooms, room_cost=room_cost,
@@ -129,6 +139,7 @@ def lesson_figures(lessons, *, today: date | None = None) -> Figures:
     with `LESSON_RELATED` selected: a room or a plan read here lazily is one
     query per lesson."""
     from bookings.models import Attendance, Booking
+    from catalog.lesson_terms import is_frozen_plan, plan_of, room_of
     from teachers.models import CompensationPlanRate, TeacherSchool
     from teachers.services import compute_lesson_fee
 
@@ -147,18 +158,22 @@ def lesson_figures(lessons, *, today: date | None = None) -> Figures:
             teacher_id__in={lesson.teacher_id for lesson in lessons if lesson.teacher_id},
         ).select_related("compensation_plan")
     }
+    # A lesson already held keeps the plan terms it was held at
+    # (catalog/lesson_terms.py); the others, the plan as it is now
     plan_by_lesson = {
-        lesson.id: (
+        lesson.id: plan_of(
+            lesson,
             None if lesson.no_teacher
-            else lesson.compensation_plan or plan_by_link.get((lesson.school_id, lesson.teacher_id))
+            else lesson.compensation_plan or plan_by_link.get((lesson.school_id, lesson.teacher_id)),
         )
         for lesson in lessons
     }
-    # The per-type rates of every plan in play, in one query
+    # The per-type rates of every live plan in play, in one query (frozen
+    # terms already carry their type's rate)
     rate_index = {
         (rate.plan_id, rate.lesson_type_id): rate
         for rate in CompensationPlanRate.objects.filter(
-            plan_id__in={plan.id for plan in plan_by_lesson.values() if plan}
+            plan_id__in={plan.id for plan in plan_by_lesson.values() if plan and not is_frozen_plan(plan)}
         )
     }
 
@@ -236,13 +251,15 @@ def lesson_figures(lessons, *, today: date | None = None) -> Figures:
             if plan and not is_cancelled else None
         )
         revenue = round(revenue_by_lesson.get(lesson.id, 0.0), 2)
-        room_cost = float(lesson.room.cost or 0) if lesson.room_id else 0.0
+        room_key, room_cost = room_of(lesson)
+        room_cost = float(room_cost)
         by_lesson[lesson.id] = LessonFigures(
             plan=plan,
             compensation_fee=compensation_fee,
             revenue=revenue,
             revenue_warning=bool(warning_by_lesson.get(lesson.id)),
             room_cost=room_cost,
+            room_key=room_key,
             profit=lesson_profit(revenue, room_cost, compensation_fee, cancelled=is_cancelled),
             attended=attended,
             no_shows=att_counts.get(lesson.id, {}).get("no_show", 0),
