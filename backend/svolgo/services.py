@@ -235,7 +235,19 @@ class Syncer:
         if current is not None:
             self.client.update(CONTACT, current["name"], data)
             return current["name"], "updated"
-        created = self.client.insert(CONTACT, {"doctype": CONTACT, **data})
+        try:
+            created = self.client.insert(CONTACT, {"doctype": CONTACT, **data})
+        except Conflict:
+            # The office names a Contact after the person ("Núria", then
+            # "Núria-1", …) and can pick, for a new one, a numbered name it
+            # already holds: 409 on a second Núria (seen on the real office),
+            # the same at every retry. So she goes up under a name made unique
+            # with our id, and gets her own last name back at once: the office
+            # shows `full_name`, rebuilt on save, not the record's name.
+            last_name = data.get("last_name") or ""
+            tagged = {**data, "last_name": f"{last_name} {str(data[spec.id_field])[:8]}".strip()}
+            created = self.client.insert(CONTACT, {"doctype": CONTACT, **tagged})
+            self.client.update(CONTACT, created["name"], {"last_name": last_name})
         return created["name"], "created"
 
     def _write_organization(self, school, payload: dict, state: SyncState) -> tuple[str, str]:

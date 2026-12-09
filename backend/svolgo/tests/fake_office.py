@@ -34,6 +34,9 @@ class FakeOffice:
         self.calls: list[tuple[str, str, str | None]] = []
         self.dropped: list[tuple[str, str]] = []
         self.refuse_insert_many = False
+        # Contact names the office numbers into one it already holds (seen on
+        # the real one: 409 "Contatto Núria-1 esiste già" on a new Núria).
+        self.clashing_contact_names: set[str] = set()
         self._seq = itertools.count(1)
 
     # ------------------------------------------------------------ helpers
@@ -77,7 +80,9 @@ class FakeOffice:
         if doctype == ORGANIZATION:
             return doc["organization_name"]
         if doctype == CONTACT:
-            base = f"{doc.get('first_name', '')} {doc.get('last_name', '')}".strip() or "Contact"
+            base = f"{doc.get('first_name') or ''} {doc.get('last_name') or ''}".strip() or "Contact"
+            if base in self.clashing_contact_names:
+                raise Conflict(f"Contatto {base}-1 esiste già", status=409)
             name, n = base, 1
             while name in self.store[CONTACT]:
                 n += 1
