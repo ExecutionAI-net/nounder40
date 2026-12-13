@@ -74,12 +74,9 @@ held elsewhere.
 - **What it does not change.** Lessons already on the calendar are still
   neither cancelled nor refunded by a closure; the desk can still enrol a
   student by hand on any day; a brand-new course is in no closure's list,
-  so its lessons skip the closures already saved. The Settings page only
-  creates and deletes closures: to add a course to a saved one the school
-  deletes it and writes it again (the API takes a `PATCH` of
-  `open_courses`; an edit action on the page is not built). Changing a
-  schedule's weekday moves its lessons with no closure check, for every
-  course — as it did before.
+  so its lessons skip the closures already saved until the school adds it
+  ("Edit" on the closure's row, below). Changing a schedule's weekday moves
+  its lessons with no closure check, for every course — as it did before.
   And it says which lessons take place, **not who gets days back**: that is
   still `extends_packages` / `excluded_packages`, and changing the courses
   of a saved closure moves no package.
@@ -102,6 +99,21 @@ held elsewhere.
   when the courses change, and the list the form sends is the school's
   answer, empty included: only a closure created with no list at all (the
   admin, a bare API call) is filled with the proposal.
+- **Editing a saved closure.** "Edit" on a row of the Settings list fills
+  the same form with the saved closure and saves it with a `PATCH`: dates,
+  note, courses, whether the days are given back, and the package list
+  only while they are. Every tick of a saved closure counts as the school's
+  own: changing the courses there shows what they mean for each package
+  and moves no tick. When the closure already extended packages and the
+  dates or the packages change, the form warns first that the expiries are
+  recomputed (`schools/signals.py` does it on save, as it always did for
+  the admin). A partial closure (Django admin only) has no "Edit": the
+  form writes whole days.
+- **The school calendar.** A closure day on which some courses go on shows
+  an open lock and "· some courses go on" after the note, instead of
+  reading as shut for everyone. A course goes on only if every closure
+  covering the day names it, so a second closure on top closes the day
+  again there too (`CalendarClient.tsx`, `someCoursesGoOn`).
 - **Where it lives.** Rule: `catalog/services.py` (`date_in_school_closure`
   with `course_id`, `lesson_in_school_closure`, `prime_closure_cache`).
   Readers: `bookings/services.py` (booking, spot alerts),

@@ -415,3 +415,54 @@ def test_a_saved_closure_takes_courses_of_its_own_school_only(xmas):
     assert res.status_code == 400 and "open_courses" in res.json(), res.content
     closure.refresh_from_db()
     assert closure.school_id == xmas["school"].id and closure.open_courses == [str(xmas["on_zoom"].id)]
+
+
+# ------------------------------------------------------------ editing a saved one
+def test_the_edit_form_rewrites_a_saved_closure(xmas):
+    """"Edit" on a saved closure (School > Settings) sends the form back as a
+    PATCH: the dates, the note, the courses and whether the days are given
+    back -- the list of packages only while they are. The packages follow the
+    closure as rewritten, not as first saved."""
+    school, closure = xmas["school"], xmas["closure"]
+    package = StudentPackage.objects.get(student=_student(school))
+    base = package.expires_at
+    client = _client(school)
+    url = f"/api/school/closures/{closure.id}/"
+    both = sorted([str(xmas["on_zoom"].id), str(xmas["in_room"].id)])
+
+    # the days are given back from now on, and a second course goes on
+    res = client.patch(url, {
+        "date": START.isoformat(), "end_date": END.isoformat(), "notes": "Natale", "extends_packages": True,
+        "excluded_packages": [], "open_courses": both,
+    }, format="json")
+    assert res.status_code == 200, res.content
+    body = res.json()
+    assert (body["notes"], body["extended_count"], sorted(body["open_courses"])) == ("Natale", 1, both)
+    package.refresh_from_db()
+    whole = package.expires_at
+    assert whole > base
+
+    # a shorter closure gives fewer days
+    res = client.patch(url, {
+        "date": START.isoformat(), "end_date": (START + timedelta(days=3)).isoformat(), "notes": "Natale",
+        "extends_packages": True, "excluded_packages": [], "open_courses": both,
+    }, format="json")
+    assert res.status_code == 200, res.content
+    package.refresh_from_db()
+    assert base < package.expires_at < whole
+
+    # no days given back any more: the form sends no list of packages, and the
+    # one a closure was saved with is left as it was
+    SchoolClosure.objects.filter(pk=closure.pk).update(excluded_packages=["kept-as-saved"])
+    res = client.patch(url, {
+        "date": START.isoformat(), "end_date": None, "notes": "", "extends_packages": False, "open_courses": [],
+    }, format="json")
+    assert res.status_code == 200, res.content
+    body = res.json()
+    assert (body["end_date"], body["extended_count"], body["open_courses"]) == (None, 0, [])
+    assert body["excluded_packages"] == ["kept-as-saved"]
+    package.refresh_from_db()
+    assert package.expires_at == base
+    # and the closure is a whole-school one again
+    with pytest.raises(BookingError, match="school_closed"):
+        book_lesson(Student.objects.get(pk=package.student_id), _lesson(xmas["on_zoom"], START))
