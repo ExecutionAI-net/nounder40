@@ -322,3 +322,96 @@ def test_what_a_package_is_good_for_is_what_booking_would_accept(xmas):
     assert book_lesson(student, _lesson(xmas["on_zoom"], after)).status == "confirmed"
     with pytest.raises(BookingError):
         book_lesson(student, _lesson(xmas["in_room"], after, hour=12))
+
+
+def test_a_course_with_lessons_in_the_room_and_on_zoom_counts_for_both_packages(xmas):
+    """A lesson carries its own delivery mode (a schedule or a single class of
+    a room course can be on Zoom) and that is what a booking checks: the form
+    reads the lessons each course has ahead, the course's own flag only when
+    it has none."""
+    school, lesson_type = xmas["school"], xmas["lesson_type"]
+    zoom_only = Package.objects.create(school=school, credits=10, mode_filter="online")
+    room_only = Package.objects.create(school=school, credits=10, mode_filter="in_person")
+    after = END + timedelta(days=3)
+
+    mixed = _course(school, lesson_type, "Misto")  # held in the room, Wednesdays on Zoom
+    _lesson(mixed, after)
+    on_zoom = _lesson(mixed, after + timedelta(days=2), hour=12)
+    Lesson.objects.filter(pk=on_zoom.pk).update(is_online=True)
+
+    moved_online = _course(school, lesson_type, "Passato su Zoom")  # the flag says room, the lessons say Zoom
+    Lesson.objects.filter(pk=_lesson(moved_online, after, hour=14).pk).update(is_online=True)
+    # what is over or called off says nothing about the lessons ahead
+    _lesson(moved_online, date.today() - timedelta(days=3), hour=14)
+    Lesson.objects.filter(pk=_lesson(moved_online, after, hour=16).pk).update(status="cancelled")
+
+    assert package_covers_course(zoom_only, mixed) and package_covers_course(room_only, mixed)
+    assert package_covers_course(zoom_only, moved_online) is True
+    assert package_covers_course(room_only, moved_online) is False
+    # no lesson ahead: the course as it is set up
+    assert package_covers_course(room_only, xmas["in_room"]) and not package_covers_course(zoom_only, xmas["in_room"])
+
+    client = _client(school)
+    with CaptureQueriesContext(connection) as queries:
+        coverage = client.get("/api/school/closures/form-options/").json()["coverage"]
+    assert str(mixed.id) in coverage[str(zoom_only.id)] and str(mixed.id) in coverage[str(room_only.id)]
+    assert str(moved_online.id) in coverage[str(zoom_only.id)]
+    assert str(moved_online.id) not in coverage[str(room_only.id)]
+    # one query for the lessons of every course, not one per course and package
+    assert sum('FROM "lessons"' in q["sql"] for q in queries) == 1
+
+
+def test_the_form_options_are_those_of_the_school_being_looked_at(xmas):
+    school = xmas["school"]
+    elsewhere = _school()
+    _course(elsewhere, _type(), "Altrove")
+
+    def get(user, **params):
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
+        return client.get("/api/school/closures/form-options/", params)
+
+    hq = User.objects.create(
+        email=f"hq-{uuid.uuid4().hex[:8]}@example.com", role=Role.HQ, roles=[Role.HQ], hq_sub_role="owner",
+    )
+    Package.objects.create(school=None, credits=10, name_it="HQ")
+    # HQ with no school in mind: nothing, and never HQ's own packages
+    assert get(hq).json() == {"courses": [], "coverage": {}}
+    # HQ drilling into a school: that school's, as the list of closures does
+    body = get(hq, school=str(school.id)).json()
+    assert {course["id"] for course in body["courses"]} == {str(xmas["in_room"].id), str(xmas["on_zoom"].id)}
+    assert get(hq, school="not-an-id").status_code == 400
+
+
+def test_a_package_ticked_back_by_hand_gets_its_days(xmas):
+    """The form warns that a package left out whose courses all stop gets
+    neither lessons nor days, and the school ticks it back: the empty list it
+    then sends is its answer, not a list left unsaid."""
+    school = xmas["school"]
+    flagged = Package.objects.create(school=school, credits=10, name_it="Zoom", extended_by_closures=False)
+    client = _client(school)
+    body = {"type": "full_day", "extends_packages": True}
+
+    res = client.post("/api/school/closures/", {
+        **body, "date": (END + timedelta(days=30)).isoformat(), "excluded_packages": [],
+    }, format="json")
+    assert res.status_code == 201, res.content
+    assert res.json()["excluded_packages"] == []
+    # left unsaid (a bare API call): the proposal, as before
+    res = client.post("/api/school/closures/", {**body, "date": (END + timedelta(days=40)).isoformat()}, format="json")
+    assert res.status_code == 201 and res.json()["excluded_packages"] == [str(flagged.id)]
+
+
+def test_a_saved_closure_takes_courses_of_its_own_school_only(xmas):
+    """The lists of a saved closure are checked against the closure's school,
+    whatever school the payload names."""
+    elsewhere = _school()
+    foreign = _course(elsewhere, _type(), "Altrove")
+    closure = xmas["closure"]
+
+    res = _client(xmas["school"]).patch(f"/api/school/closures/{closure.id}/", {
+        "school": str(elsewhere.id), "open_courses": [str(foreign.id)],
+    }, format="json")
+    assert res.status_code == 400 and "open_courses" in res.json(), res.content
+    closure.refresh_from_db()
+    assert closure.school_id == xmas["school"].id and closure.open_courses == [str(xmas["on_zoom"].id)]

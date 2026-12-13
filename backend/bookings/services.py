@@ -897,22 +897,48 @@ def package_covers_lesson(package, lesson) -> bool:
     )
 
 
-def package_covers_course(package, course) -> bool:
-    """Is `package` good for the lessons of `course`? The three dimensions a
+def course_lesson_shapes(course_ids) -> dict:
+    """{course_id: {(lesson_type_id, is_online), ...}} of the lessons each
+    course still has ahead. A lesson carries its own type and delivery mode
+    (a schedule or a single lesson can be on Zoom in a course held in the
+    room), and it is the lesson a booking checks -- so the course's own values
+    stand in only for a course with no lesson ahead. One query."""
+    from catalog.models import Lesson
+
+    shapes: dict = {}
+    rows = (
+        Lesson.objects.filter(course_id__in=list(course_ids), date__gte=timezone.localdate())
+        .exclude(status=Lesson.Status.CANCELLED)
+        .values_list("course_id", "lesson_type_id", "is_online")
+        .distinct()
+    )
+    for course_id, lesson_type_id, is_online in rows:
+        shapes.setdefault(course_id, set()).add((lesson_type_id, is_online))
+    return shapes
+
+
+def package_covers_course(package, course, shapes=None) -> bool:
+    """Is `package` good for lessons of `course`? The three dimensions a
     booking checks lesson by lesson (event, type, delivery mode), read on the
-    course itself. For the closure form (schools.views), which has to tell a
-    package whose courses all go on during a closure from one that loses
-    them: never a second copy of these rules."""
+    lessons the course has ahead (`shapes`, from course_lesson_shapes) and on
+    the course itself when it has none. For the closure form (schools.views),
+    which has to tell a package whose courses all go on during a closure from
+    one that loses them: never a second copy of these rules."""
     from types import SimpleNamespace
 
-    like = SimpleNamespace(
-        course_id=course.id, course=course, lesson_type_id=course.lesson_type_id, is_online=course.is_online,
-    )
-    return (
-        _package_event_matches(package, like)
-        and _package_type_matches(package, like)
-        and _package_mode_matches(package, like)
-    )
+    if shapes is None:
+        shapes = course_lesson_shapes([course.id]).get(course.id)
+    for lesson_type_id, is_online in shapes or {(course.lesson_type_id, course.is_online)}:
+        like = SimpleNamespace(
+            course_id=course.id, course=course, lesson_type_id=lesson_type_id, is_online=is_online,
+        )
+        if (
+            _package_event_matches(package, like)
+            and _package_type_matches(package, like)
+            and _package_mode_matches(package, like)
+        ):
+            return True
+    return False
 
 
 def resolve_drop_in_package(lesson):

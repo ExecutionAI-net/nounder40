@@ -2755,7 +2755,7 @@
       "closureCourseOnline": "en ligne",
       "closureCourseEvent": "événement",
       "closureOpenPill": "Continuent : {names}",
-      "closureOtherCourse": "un cours qui n’est plus actif",
+      "closureOtherCourses": "{count, plural, one {# cours qui n’est plus dans la liste} other {# cours qui ne sont plus dans la liste}}",
       "closurePackageContinues": "Tous ses cours continuent.",
       "closurePackageMixed": "Certains de ses cours continuent.",
       "closurePackageStranded": "Aucun de ses cours ne continue : qui détient ce forfait ne peut pas réserver et ne reçoit pas les jours.",

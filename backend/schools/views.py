@@ -9,7 +9,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.params import ensure_object_body, parse_email, parse_int
+from core.params import ensure_object_body, parse_email, parse_int, parse_uuid
 from core.viewsets import HQOnlyModelViewSet, SchoolScopedModelViewSet, active_school_id, is_hq
 
 from .models import (
@@ -325,6 +325,16 @@ class SchoolClosureViewSet(SchoolScopedModelViewSet):
     )
     serializer_class = SchoolClosureSerializer
 
+    def _form_school_id(self, request):
+        """The school the form is filled for: the one get_queryset scopes the
+        list to (an HQ drill-down names it with ?school=), or none."""
+        from core.section_guard import hq_school_godmode
+
+        user = request.user
+        if is_hq(user) and hq_school_godmode(user):
+            return parse_uuid(request.query_params.get("school"), "school") or active_school_id(user)
+        return active_school_id(user)
+
     @action(detail=False, methods=["get"], url_path="form-options")
     def form_options(self, request):
         """What the closure form needs to ask "which courses go on while the
@@ -334,14 +344,19 @@ class SchoolClosureViewSet(SchoolScopedModelViewSet):
         - `courses`: the school's active courses, special events included
           while HQ's approval stands (the only ones that can be booked);
         - `coverage`: for each catalog package the form lists, the courses
-          above it can book -- by the booking engine's own rule
+          above it can book -- by the booking engine's own rule, read on the
+          lessons each course has ahead: a course with lessons both in the
+          room and on Zoom is covered by either kind of package
           (bookings.services.package_covers_course). A package whose courses
           all go on loses nothing to the closure; one whose courses all stop
           can neither book nor, unticked, get its days back."""
-        from bookings.services import package_covers_course
+        from bookings.services import course_lesson_shapes, package_covers_course
         from catalog.models import Course, Package
 
-        school_id = active_school_id(request.user)
+        school_id = self._form_school_id(request)
+        if not school_id:
+            # no school to speak for: `school_id=None` would list HQ's packages
+            return Response({"courses": [], "coverage": {}})
         courses = list(
             Course.objects.filter(school_id=school_id, active=True)
             .exclude(Q(is_special_event=True) & ~Q(event_status=Course.EventStatus.APPROVED))
@@ -349,6 +364,7 @@ class SchoolClosureViewSet(SchoolScopedModelViewSet):
             .order_by(F("sort_order").asc(nulls_last=True), "name", "id")
         )
         packages = Package.objects.filter(school_id=school_id, is_drop_in=False, event__isnull=True)
+        shapes = course_lesson_shapes(course.id for course in courses)
         return Response({
             "courses": [
                 {
@@ -365,7 +381,10 @@ class SchoolClosureViewSet(SchoolScopedModelViewSet):
                 for course in courses
             ],
             "coverage": {
-                str(package.id): [str(course.id) for course in courses if package_covers_course(package, course)]
+                str(package.id): [
+                    str(course.id) for course in courses
+                    if package_covers_course(package, course, shapes.get(course.id, ()))
+                ]
                 for package in packages
             },
         })

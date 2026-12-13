@@ -276,13 +276,15 @@ export default function SchoolSettingsPage() {
     return course.name || localizedName(course.lesson_type, uiLocale, '—')
   }
 
-  // Names of the courses that go on during a closure; one that is no longer
-  // listed (deactivated since) gets a generic label rather than vanishing.
+  // Names of the courses that go on during a closure. The ones the form no
+  // longer lists (deactivated since, an event back in approval) are counted
+  // in one label at the end rather than vanishing.
   function openCourseNames(c: Closure): string {
-    return (c.open_courses ?? []).map((id) => {
-      const course = closureOptions.courses.find((x) => x.id === id)
-      return course ? courseLabel(course) : t('closureOtherCourse')
-    }).join(', ')
+    const ids = c.open_courses ?? []
+    const names = closureOptions.courses.filter((course) => ids.includes(course.id)).map(courseLabel)
+    const unlisted = ids.length - names.length
+    if (unlisted > 0) names.push(t('closureOtherCourses', { count: unlisted }))
+    return names.join(', ')
   }
 
   // The courses that go on in the closure being written, and the packages the

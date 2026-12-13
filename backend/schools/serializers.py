@@ -201,7 +201,11 @@ class SchoolClosureSerializer(serializers.ModelSerializer):
         extra_kwargs = {"school": {"required": False}}
 
     def _school_id(self):
-        return self.initial_data.get("school") or (self.instance.school_id if self.instance else None) \
+        # A saved closure stays in its school (update() drops `school`), so
+        # its lists are checked against that school whatever the payload says.
+        if self.instance is not None:
+            return self.instance.school_id
+        return self.initial_data.get("school") \
             or (self.context.get("request") and getattr(self.context["request"].user, "active_school_id", None))
 
     def validate_excluded_packages(self, value):
@@ -254,8 +258,14 @@ class SchoolClosureSerializer(serializers.ModelSerializer):
         return validated_data
 
     def create(self, validated_data):
+        said = "excluded_packages" in validated_data
         closure = SchoolClosure(**self._with_hidden(validated_data))
-        closure.fill_excluded_packages()  # left unsaid: the proposal (same rule as the admin)
+        if not said:
+            # left unsaid: the proposal (same rule as the admin). A list the
+            # form did send stands as sent, empty included -- the school may
+            # have ticked back a package flagged out, and refilling it here
+            # would quietly take its days away again.
+            closure.fill_excluded_packages()
         closure.save()
         return closure
 

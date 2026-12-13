@@ -2755,7 +2755,7 @@
       "closureCourseOnline": "online",
       "closureCourseEvent": "Event",
       "closureOpenPill": "Laufen weiter: {names}",
-      "closureOtherCourse": "ein nicht mehr aktiver Kurs",
+      "closureOtherCourses": "{count, plural, one {# nicht mehr aufgeführter Kurs} other {# nicht mehr aufgeführte Kurse}}",
       "closurePackageContinues": "Alle seine Kurse laufen weiter.",
       "closurePackageMixed": "Einige seiner Kurse laufen weiter.",
       "closurePackageStranded": "Keiner seiner Kurse läuft weiter: Wer dieses Paket hat, kann nicht buchen und erhält die Tage nicht zurück.",

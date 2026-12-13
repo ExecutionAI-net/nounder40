@@ -73,8 +73,13 @@ held elsewhere.
   only if both name it.
 - **What it does not change.** Lessons already on the calendar are still
   neither cancelled nor refunded by a closure; the desk can still enrol a
-  student by hand on any day; a brand-new course is not in any closure's
-  list, so its first lessons skip the closure until the school adds it.
+  student by hand on any day; a brand-new course is in no closure's list,
+  so its lessons skip the closures already saved. The Settings page only
+  creates and deletes closures: to add a course to a saved one the school
+  deletes it and writes it again (the API takes a `PATCH` of
+  `open_courses`; an edit action on the page is not built). Changing a
+  schedule's weekday moves its lessons with no closure check, for every
+  course — as it did before.
   And it says which lessons take place, **not who gets days back**: that is
   still `extends_packages` / `excluded_packages`, and changing the courses
   of a saved closure moves no package.
@@ -82,7 +87,9 @@ held elsewhere.
   closure" lists the school's active courses (special events while HQ's
   approval stands). The package checklist below then says, for each
   package, what the courses chosen mean for it — by the booking engine's
-  own rule (`bookings.services.package_covers_course`, served by
+  own rule, read on the lessons each course has ahead: a lesson carries
+  its own delivery mode, so a room course with a Zoom day counts for both
+  kinds of package (`bookings.services.package_covers_course`, served by
   `GET /api/school/closures/form-options/` as `coverage`):
   - every course it can book goes on → proposed **unticked** (it loses
     nothing);
@@ -92,7 +99,9 @@ held elsewhere.
     used to produce silently.
 
   A package the school ticked or unticked by hand keeps the school's choice
-  when the courses change.
+  when the courses change, and the list the form sends is the school's
+  answer, empty included: only a closure created with no list at all (the
+  admin, a bare API call) is filled with the proposal.
 - **Where it lives.** Rule: `catalog/services.py` (`date_in_school_closure`
   with `course_id`, `lesson_in_school_closure`, `prime_closure_cache`).
   Readers: `bookings/services.py` (booking, spot alerts),
