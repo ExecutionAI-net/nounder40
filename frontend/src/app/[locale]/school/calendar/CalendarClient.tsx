@@ -34,6 +34,8 @@ export type Closure = {
   date: string
   end_date: string | null
   notes: string | null
+  /** Courses whose lessons go on during the closure (School › Settings) */
+  open_courses?: string[]
 }
 
 export type TeacherOption = { id: string; name: string }
@@ -141,6 +143,15 @@ function getClosureForDate(dateStr: string, closures: Closure[]): Closure | null
   return null
 }
 
+/** Do some courses go on that day? A course does only if every closure that
+ *  covers the day names it — the server's rule
+ *  (catalog.services.date_in_school_closure). */
+function someCoursesGoOn(dateStr: string, closures: Closure[]): boolean {
+  const [first, ...rest] = closures.filter((c) => dateStr >= c.date && dateStr <= (c.end_date ?? c.date))
+  if (!first) return false
+  return (first.open_courses ?? []).some((id) => rest.every((c) => (c.open_courses ?? []).includes(id)))
+}
+
 interface Props {
   initialLessons: Lesson[]
   initialRange: { from: string; to: string }
@@ -183,6 +194,18 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
   // le lezioni di prima
   const [lessonsRange, setLessonsRange] = useState(initialRange)
   const [closures, setClosures] = useState<Closure[]>(initialClosures)
+  // A closure day's label: the school's note, or the fallback when it left
+  // none, and "some courses go on" when the closure lets some through — with
+  // an open lock, so the day does not read as shut for everyone.
+  const closureLabel = (closure: Closure, dateStr: string, fallback: string) => {
+    const label = closure.notes || fallback
+    return someCoursesGoOn(dateStr, closures) ? t('closureSomeOpen', { label }) : label
+  }
+  const closureIcon = (dateStr: string) => (someCoursesGoOn(dateStr, closures) ? '🔓' : '🔒')
+  // In the narrow cells (week header, month) a closure's label is cut to one
+  // line; the one that says some courses go on wraps instead, or the part
+  // that matters is the part cut off.
+  const closureFit = (dateStr: string) => (someCoursesGoOn(dateStr, closures) ? 'whitespace-normal leading-tight' : 'truncate')
   const [loading, setLoading] = useState(false)
   // L'ultima lettura delle lezioni non è riuscita
   const [loadFailed, setLoadFailed] = useState(false)
@@ -545,7 +568,7 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
                     </p>
                     {closure && (
                       <span className="text-xs font-medium text-amber-700 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-full">
-                        🔒 {closure.notes ?? t('closed')}
+                        {closureIcon(dateStr)} {closureLabel(closure, dateStr, t('closed'))}
                       </span>
                     )}
                   </div>
@@ -556,7 +579,7 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
                   ) : lessonsForDay(dateStr).length === 0 ? (
                     periodMissing ? null : (
                       <p className="text-sm text-gray-400 text-center mt-8">
-                        {closure ? t('schoolClosed', { note: closure.notes ?? t('closed') }) : t('noClasses')}
+                        {closure ? t('schoolClosed', { note: closureLabel(closure, dateStr, t('closed')) }) : t('noClasses')}
                       </p>
                     )
                   ) : (
@@ -607,8 +630,8 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
                       <p className="text-xs text-gray-400 font-medium">{weekDayNames[i]}</p>
                       <p className={`text-lg font-bold mt-0.5 ${isToday ? 'text-[#6B1F3A]' : closure ? 'text-amber-600' : 'text-gray-800'}`}>{d.getDate()}</p>
                       {closure && (
-                        <p className="text-[10px] text-amber-600 mt-0.5 truncate" title={closure.notes ?? t('closureDay')}>
-                          🔒 {closure.notes ?? t('closureDay')}
+                        <p className={`text-[10px] text-amber-600 mt-0.5 ${closureFit(toISODate(d))}`} title={closureLabel(closure, toISODate(d), t('closureDay'))}>
+                          {closureIcon(toISODate(d))} {closureLabel(closure, toISODate(d), t('closureDay'))}
                         </p>
                       )}
                     </div>
@@ -676,8 +699,11 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
                       </p>
                       <div className="space-y-0.5">
                         {closure && (
-                          <div className="w-full text-left rounded px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-700 font-medium truncate border border-amber-200">
-                            🔒 {closure.notes ?? t('closureDay')}
+                          <div
+                            className={`w-full text-left rounded px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-700 font-medium border border-amber-200 ${closureFit(dateStr)}`}
+                            title={closureLabel(closure, dateStr, t('closureDay'))}
+                          >
+                            {closureIcon(dateStr)} {closureLabel(closure, dateStr, t('closureDay'))}
                           </div>
                         )}
                         {dayLessons.slice(0, closure ? 2 : 3).map((l) => (
@@ -759,7 +785,7 @@ export default function CalendarClient({ initialLessons, initialRange, teacherOp
                                 setMode('day')
                               }
                             }}
-                            title={closure?.notes ?? undefined}
+                            title={closure ? closureLabel(closure, dateStr, t('closureDay')) : undefined}
                             className={`text-[10px] h-5 w-full flex items-center justify-center rounded transition ${
                               !inMonth ? 'text-gray-200' :
                               isToday ? 'bg-[#6B1F3A] text-white font-bold' :

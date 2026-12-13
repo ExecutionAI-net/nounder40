@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from django.db.models import Case, Count, IntegerField, Q, When
+from django.db.models import Case, Count, F, IntegerField, Q, When
 from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import generics, status
@@ -9,8 +9,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.params import ensure_object_body, parse_email, parse_int
-from core.viewsets import HQOnlyModelViewSet, SchoolScopedModelViewSet, is_hq
+from core.params import ensure_object_body, parse_date, parse_email, parse_int, parse_uuid
+from core.viewsets import HQOnlyModelViewSet, SchoolScopedModelViewSet, active_school_id, is_hq
 
 from .models import (
     School,
@@ -314,12 +314,85 @@ class SchoolClosureViewSet(SchoolScopedModelViewSet):
     during it (students/extensions.py, PACKAGE_EXTENSIONS.md). The recompute
     hangs on the model's save/delete (schools/signals.py), so it runs for the
     admin and for bulk deletes too, not only here. `extended_count` on every
-    row is the Settings list's "N packages extended"."""
+    row is the Settings list's "N packages extended".
+
+    `open_courses`: the courses whose lessons go on while the school is shut
+    (PACKAGE_EXTENSIONS.md §1b). It moves no package: it only changes which
+    lessons a closure blocks (catalog.services.date_in_school_closure)."""
 
     queryset = SchoolClosure.objects.annotate(
         extended_count=Count("package_extensions", filter=Q(package_extensions__revoked_at__isnull=True))
     )
     serializer_class = SchoolClosureSerializer
+
+    def _form_school_id(self, request):
+        """The school the form is filled for: the one get_queryset scopes the
+        list to (an HQ drill-down names it with ?school=), or none."""
+        from core.section_guard import hq_school_godmode
+
+        user = request.user
+        if is_hq(user) and hq_school_godmode(user):
+            return parse_uuid(request.query_params.get("school"), "school") or active_school_id(user)
+        return active_school_id(user)
+
+    @action(detail=False, methods=["get"], url_path="form-options")
+    def form_options(self, request):
+        """What the closure form needs to ask "which courses go on while the
+        school is shut?" (`SchoolClosure.open_courses`) and to propose who
+        gets the days back from the answer:
+
+        - `courses`: the school's active courses, special events included
+          while HQ's approval stands (the only ones that can be booked);
+        - `coverage`: for each catalog package the form lists, the courses
+          above it can book -- by the booking engine's own rule, read on each
+          course's lessons: a course with lessons both in the room and on
+          Zoom is covered by either kind of package
+          (bookings.services.package_covers_course). `?from=&to=` are the
+          closure's days as written so far: the lessons of those days are
+          the ones read, the ones ahead when a course has none there (or the
+          form has no date yet). A package whose courses
+          all go on loses nothing to the closure; one whose courses all stop
+          can neither book nor, unticked, get its days back."""
+        from bookings.services import course_lesson_shapes, package_covers_course
+        from catalog.models import Course, Package
+
+        school_id = self._form_school_id(request)
+        if not school_id:
+            # no school to speak for: `school_id=None` would list HQ's packages
+            return Response({"courses": [], "coverage": {}})
+        courses = list(
+            Course.objects.filter(school_id=school_id, active=True)
+            .exclude(Q(is_special_event=True) & ~Q(event_status=Course.EventStatus.APPROVED))
+            .select_related("lesson_type")
+            .order_by(F("sort_order").asc(nulls_last=True), "name", "id")
+        )
+        packages = Package.objects.filter(school_id=school_id, is_drop_in=False, event__isnull=True)
+        start = parse_date(request.query_params.get("from"), "from")
+        end = parse_date(request.query_params.get("to"), "to")
+        shapes = course_lesson_shapes((course.id for course in courses), start=start or end, end=end or start)
+        return Response({
+            "courses": [
+                {
+                    "id": str(course.id),
+                    "name": course.name,
+                    "is_online": course.is_online,
+                    "is_special_event": course.is_special_event,
+                    # the name to show when the course has none of its own
+                    "lesson_type": {
+                        f"name_{loc}": getattr(course.lesson_type, f"name_{loc}", "")
+                        for loc in ("it", "en", "fr", "es")
+                    } if course.lesson_type_id else None,
+                }
+                for course in courses
+            ],
+            "coverage": {
+                str(package.id): [
+                    str(course.id) for course in courses
+                    if package_covers_course(package, course, shapes.get(course.id, ()))
+                ]
+                for package in packages
+            },
+        })
 
 
 class SchoolDocumentTypeViewSet(SchoolScopedModelViewSet):

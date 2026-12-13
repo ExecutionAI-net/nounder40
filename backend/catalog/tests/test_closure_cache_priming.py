@@ -1,7 +1,8 @@
 """`school_closed` on the booking feed used to cost one EXISTS per distinct
 (school, date) pair (~3 s for a 500-lesson page). The list serializer now
 looks the closures of the whole page up once; the answers must be exactly
-those of `date_in_school_closure`."""
+those of `date_in_school_closure`. (A closure that lets some courses go on:
+schools/tests/test_closure_open_courses.py.)"""
 import uuid
 from datetime import date, time, timedelta
 
@@ -11,7 +12,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from catalog.models import Lesson
-from catalog.services import date_in_school_closure, prime_closure_cache
+from catalog.services import date_in_school_closure, lesson_in_school_closure, prime_closure_cache
 from schools.models import School, SchoolClosure
 from rest_framework.test import APIClient
 
@@ -43,9 +44,9 @@ def test_priming_matches_the_per_date_rule():
 
     cache = {}
     prime_closure_cache(cache, lessons)
-    for lesson in lessons:
-        assert cache[(lesson.school_id, lesson.date)] == date_in_school_closure(lesson.school_id, lesson.date)
-    assert any(cache.values()) and not all(cache.values())
+    answers = [lesson_in_school_closure(lesson, cache) for lesson in lessons]
+    assert answers == [date_in_school_closure(lesson.school_id, lesson.date) for lesson in lessons]
+    assert any(answers) and not all(answers)
 
 
 def test_priming_is_one_query_and_skips_cached_keys():
@@ -54,7 +55,7 @@ def test_priming_is_one_query_and_skips_cached_keys():
     with CaptureQueriesContext(connection) as ctx:
         prime_closure_cache({}, lessons)
     assert len(ctx) == 1
-    warm = {(l.school_id, l.date): False for l in lessons}
+    warm = {(l.school_id, l.date): () for l in lessons}
     with CaptureQueriesContext(connection) as ctx:
         prime_closure_cache(warm, lessons)
     assert len(ctx) == 0

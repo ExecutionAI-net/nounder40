@@ -854,9 +854,11 @@ def assert_bookable(student, lesson, *, now=None):
     # Checked here (not just at lesson-generation time) so an existing lesson
     # that predates the closure is still blocked from new bookings, without
     # us touching bookings/lessons that already existed on it (out of scope).
-    from catalog.services import date_in_school_closure
+    # A closure can name the courses that go on while the doors are shut
+    # (SchoolClosure.open_courses): their lessons are not closed.
+    from catalog.services import lesson_in_school_closure
 
-    if date_in_school_closure(lesson.school_id, lesson.date):
+    if lesson_in_school_closure(lesson):
         raise BookingError("school_closed")
     if (lesson.current_bookings or 0) >= (lesson.max_capacity or 0):
         raise BookingError("full")
@@ -893,6 +895,67 @@ def package_covers_lesson(package, lesson) -> bool:
         and _package_type_matches(package, lesson)
         and _package_mode_matches(package, lesson)
     )
+
+
+def course_lesson_shapes(course_ids, *, start=None, end=None) -> dict:
+    """{course_id: {(lesson_type_id, is_online), ...}} of each course's
+    lessons. A lesson carries its own type and delivery mode (a schedule or a
+    single lesson can be on Zoom in a course held in the room), and it is the
+    lesson a booking checks.
+
+    `start`/`end` are the days asked about (a closure's): a course is read on
+    its lessons of those days, so that one Zoom class next week does not make
+    a room course count as "on Zoom" over Christmas. With no lesson there (or
+    no days given) it is read on the lessons it has ahead; the course's own
+    values stand in only for a course with none at all (package_covers_course).
+    One query."""
+    from django.db.models import BooleanField, Case, Value, When
+
+    from catalog.models import Lesson
+
+    wanted = Q(date__gte=timezone.localdate())
+    in_days = Value(False, output_field=BooleanField())
+    if start is not None:
+        days = Q(date__gte=start, date__lte=end or start)
+        wanted |= days
+        in_days = Case(When(days, then=Value(True)), default=Value(False), output_field=BooleanField())
+    rows = (
+        Lesson.objects.filter(wanted, course_id__in=list(course_ids))
+        .exclude(status=Lesson.Status.CANCELLED)
+        .annotate(in_days=in_days)
+        .values_list("course_id", "lesson_type_id", "is_online", "in_days")
+        .distinct()
+    )
+    inside: dict = {}
+    ahead: dict = {}
+    for course_id, lesson_type_id, is_online, in_those_days in rows:
+        (inside if in_those_days else ahead).setdefault(course_id, set()).add((lesson_type_id, is_online))
+    return {course_id: inside.get(course_id) or ahead[course_id] for course_id in {*inside, *ahead}}
+
+
+def package_covers_course(package, course, shapes=None) -> bool:
+    """Is `package` good for lessons of `course`? The three dimensions a
+    booking checks lesson by lesson (event, type, delivery mode), read on the
+    course's lessons (`shapes`, from course_lesson_shapes: those of the days
+    asked about, or the ones ahead) and on the course itself when it has
+    none. For the closure form (schools.views),
+    which has to tell a package whose courses all go on during a closure from
+    one that loses them: never a second copy of these rules."""
+    from types import SimpleNamespace
+
+    if shapes is None:
+        shapes = course_lesson_shapes([course.id]).get(course.id)
+    for lesson_type_id, is_online in shapes or {(course.lesson_type_id, course.is_online)}:
+        like = SimpleNamespace(
+            course_id=course.id, course=course, lesson_type_id=lesson_type_id, is_online=is_online,
+        )
+        if (
+            _package_event_matches(package, like)
+            and _package_type_matches(package, like)
+            and _package_mode_matches(package, like)
+        ):
+            return True
+    return False
 
 
 def resolve_drop_in_package(lesson):
@@ -1296,7 +1359,7 @@ def _spot_alert_blocker(lesson, *, now) -> str | None:
     """Why nobody could take a seat on this lesson even if one opened: the
     gates `assert_bookable` applies to everyone (minus the ones about the
     student herself), plus the course's own switch."""
-    from catalog.services import date_in_school_closure
+    from catalog.services import lesson_in_school_closure
 
     course = lesson.course if lesson.course_id else None
     if course is None or not course.waitlist_enabled:
@@ -1308,7 +1371,7 @@ def _spot_alert_blocker(lesson, *, now) -> str | None:
         return "lesson_already_started"
     if lesson_dt - now < timedelta(hours=_min_notice_hours(lesson)):
         return "min_notice"
-    if date_in_school_closure(lesson.school_id, lesson.date):
+    if lesson_in_school_closure(lesson):
         return "school_closed"
     return None
 
