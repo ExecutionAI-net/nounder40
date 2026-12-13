@@ -25,7 +25,9 @@ break is part of the deal, for a flood it is not). When it does:
   Zoom package (Carlo's phase 2, 2026-09-21). The proposal comes from
   `Package.extended_by_closures` (checkbox in the package form, default
   on): off, the package arrives unticked (deactivated packages are listed
-  too — students still hold them). The same proposal fills the list when a
+  too — students still hold them) — and from the courses the closure lets
+  go on (§1b): a package whose courses all go on arrives unticked too. The
+  flag-based proposal alone fills the list when a
   create leaves it empty (`SchoolClosure.fill_excluded_packages`: the API
   when the field is unsaid, the Django admin always), and an HQ-owned
   package flagged off — which the school's list cannot show — is added
@@ -48,6 +50,55 @@ break is part of the deal, for a flood it is not). When it does:
   Jan 13 00:00, last usable day Jan 12. With a second closure Jan 10 – 11
   that also gives days back: the first walk skips Jan 10 – 11 too (Jan 3 – 9,
   Jan 12 – 14), then the second gives its two (Jan 15 – 16) → expiry Jan 17.
+
+## 1b. Courses that go on while the school is closed
+
+**Added 2026-12-13.** A closure blocks the whole day for the whole school:
+no new booking, no new lesson, for the room and for Zoom alike
+(`catalog.services.date_in_school_closure`). The form above already told the
+school to leave a Zoom package out of the days given back "because its
+lessons go on" — and they did not: the Zoom students got no days back and
+could not book either.
+
+`SchoolClosure.open_courses` (course ids) names the courses that go on
+during THIS closure. Carlo's decision: by course, not by "online", so the
+school decides each one — the Zoom classes, a Christmas workshop, a course
+held elsewhere.
+
+- **What it changes.** A lesson of one of those courses on a closure day is
+  an ordinary lesson: students can book it, the school can add it, move it
+  there, and the weekly generator does not skip the day for that course.
+  Every other lesson stays blocked as before. A lesson with no course is
+  always blocked. When two closures cover the same day, a course goes on
+  only if both name it.
+- **What it does not change.** Lessons already on the calendar are still
+  neither cancelled nor refunded by a closure; the desk can still enrol a
+  student by hand on any day; a brand-new course is not in any closure's
+  list, so its first lessons skip the closure until the school adds it.
+  And it says which lessons take place, **not who gets days back**: that is
+  still `extends_packages` / `excluded_packages`, and changing the courses
+  of a saved closure moves no package.
+- **How the two meet, in the form.** "Some courses go on during the
+  closure" lists the school's active courses (special events while HQ's
+  approval stands). The package checklist below then says, for each
+  package, what the courses chosen mean for it — by the booking engine's
+  own rule (`bookings.services.package_covers_course`, served by
+  `GET /api/school/closures/form-options/` as `coverage`):
+  - every course it can book goes on → proposed **unticked** (it loses
+    nothing);
+  - some go on → stays ticked, and says so;
+  - none goes on **and** the school unticked it → a warning: whoever holds
+    it can neither book nor get the days back. This is the case the form
+    used to produce silently.
+
+  A package the school ticked or unticked by hand keeps the school's choice
+  when the courses change.
+- **Where it lives.** Rule: `catalog/services.py` (`date_in_school_closure`
+  with `course_id`, `lesson_in_school_closure`, `prime_closure_cache`).
+  Readers: `bookings/services.py` (booking, spot alerts),
+  `catalog/course_views.py` (adding, generating and moving lessons),
+  `catalog/serializers.py` + `students/views.py` (the `school_closed` flag
+  students see). Tests: `schools/tests/test_closure_open_courses.py`.
 
 ## 2. One student, by hand
 

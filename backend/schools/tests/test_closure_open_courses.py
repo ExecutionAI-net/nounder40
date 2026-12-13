@@ -1,0 +1,324 @@
+"""A closure can name the courses that go on while the school is shut
+(`SchoolClosure.open_courses`).
+
+Carlo's case (2026-12-13): the school closes from Dec 23 to Jan 10, the
+classes in the room stop and the Zoom ones go on. Until now a closure blocked
+the whole day for every lesson, so the Zoom students could not book -- while
+the closure form already told the school to leave their packages out of the
+days given back "because their lessons go on". Now the school says which
+courses go on, course by course: their lessons stay bookable and can be
+scheduled on those days, every other lesson is blocked as before.
+
+It says which lessons take place, not who gets days back: that stays
+`excluded_packages`, which the form proposes from this list
+(`/api/school/closures/form-options/`)."""
+import uuid
+from datetime import date, time, timedelta
+from decimal import Decimal
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from accounts.models import Role
+from bookings.services import BookingError, book_lesson, package_covers_course
+from catalog.models import Course, Lesson, LessonType, Package
+from catalog.services import date_in_school_closure, lesson_in_school_closure, prime_closure_cache
+from schools.models import School, SchoolClosure, SchoolMembership, SchoolRole, SchoolStudent
+from students.models import Student, StudentPackage
+
+pytestmark = pytest.mark.django_db
+User = get_user_model()
+
+START = date.today() + timedelta(days=10)
+END = START + timedelta(days=18)  # 19 days, like Dec 23 - Jan 10
+INSIDE = START + timedelta(days=5)
+
+
+@pytest.fixture(autouse=True)
+def _forget_role_matrix():
+    """_school() rewrites the `admin` SchoolRole and the section guard caches
+    the matrix in-process for 30 s: expire it for the next module."""
+    from core import section_guard
+
+    yield
+    section_guard._matrix_cache["expires"] = 0.0
+
+
+def _school():
+    from core import section_guard
+
+    SchoolRole.objects.update_or_create(
+        key="admin", defaults={"label": "Admin", "builtin": True, "permissions": ["settings", "courses", "lessons"]},
+    )
+    section_guard._matrix_cache["expires"] = 0.0
+    return School.objects.create(name="S", slug=f"s-{uuid.uuid4().hex[:8]}", email="s@example.com", active=True)
+
+
+def _client(school):
+    user = User.objects.create(
+        email=f"sch-{uuid.uuid4().hex[:8]}@example.com", role=Role.SCHOOL, roles=[Role.SCHOOL], active_school=school,
+    )
+    SchoolMembership.objects.create(profile=user, school=school, sub_role="admin")
+    client = APIClient()  # a real JWT: force_authenticate would slip past the section guard
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
+    return client
+
+
+def _type(name="Classico"):
+    return LessonType.objects.create(code=f"lt-{uuid.uuid4().hex[:6]}", name_en=name, name_it=name)
+
+
+def _course(school, lesson_type, name, *, online=False, **kw):
+    return Course.objects.create(
+        school=school, lesson_type=lesson_type, name=name, is_online=online, credit_cost=Decimal("1"),
+        min_booking_notice_hours=0, **kw,
+    )
+
+
+def _lesson(course, day=INSIDE, *, hour=10):
+    return Lesson.objects.create(
+        school=course.school, course=course, lesson_type=course.lesson_type, is_online=course.is_online, date=day,
+        start_time=time(hour, 0), end_time=time(hour + 1, 0), max_capacity=10, status="scheduled",
+    )
+
+
+def _student(school):
+    user = User.objects.create(email=f"stu-{uuid.uuid4().hex[:8]}@example.com", role=Role.STUDENT, roles=[Role.STUDENT])
+    student = Student.objects.create(user=user, name="Anna", school=school)
+    SchoolStudent.objects.create(school=school, student=student)
+    StudentPackage.objects.create(
+        student=student, school=school, package=Package.objects.create(school=school, credits=10), credits_total=10,
+        credits_remaining=10, expires_at=timezone.now() + timedelta(days=90),
+    )
+    return student
+
+
+@pytest.fixture
+def xmas():
+    """The school over Christmas: a class in the room and its Zoom twin, the
+    closure letting only the Zoom course go on."""
+    school = _school()
+    lesson_type = _type()
+    in_room = _course(school, lesson_type, "Classico")
+    on_zoom = _course(school, lesson_type, "Classico online", online=True)
+    closure = SchoolClosure.objects.create(school=school, date=START, end_date=END, open_courses=[str(on_zoom.id)])
+    return {"school": school, "in_room": in_room, "on_zoom": on_zoom, "closure": closure, "lesson_type": lesson_type}
+
+
+# ------------------------------------------------------------------ the rule
+def test_the_course_that_goes_on_is_bookable_and_the_others_are_not(xmas):
+    student = _student(xmas["school"])
+    assert book_lesson(student, _lesson(xmas["on_zoom"])).status == "confirmed"
+    with pytest.raises(BookingError, match="school_closed"):
+        book_lesson(student, _lesson(xmas["in_room"]))
+
+
+def test_a_closure_that_names_no_course_closes_everything_as_before(xmas):
+    xmas["closure"].open_courses = []
+    xmas["closure"].save()
+    with pytest.raises(BookingError, match="school_closed"):
+        book_lesson(_student(xmas["school"]), _lesson(xmas["on_zoom"]))
+
+
+def test_the_day_itself_and_a_lesson_with_no_course_stay_closed(xmas):
+    school = xmas["school"]
+    assert date_in_school_closure(school.id, INSIDE) is True  # asked about the day, no course in mind
+    assert date_in_school_closure(school.id, INSIDE, course_id=xmas["on_zoom"].id) is False
+    assert date_in_school_closure(school.id, INSIDE, course_id=xmas["in_room"].id) is True
+    assert date_in_school_closure(school.id, END + timedelta(days=1), course_id=xmas["in_room"].id) is False
+    orphan = Lesson.objects.create(
+        school=school, date=INSIDE, start_time=time(9, 0), end_time=time(10, 0), max_capacity=5, status="scheduled",
+    )
+    assert lesson_in_school_closure(orphan) is True
+
+
+def test_two_closures_on_the_same_day_must_both_let_the_course_through(xmas):
+    """A second closure on top (a strike, a flood) names nothing: it closes
+    what the first one left open."""
+    flood = SchoolClosure.objects.create(school=xmas["school"], date=INSIDE)
+    lesson = _lesson(xmas["on_zoom"])
+    assert lesson_in_school_closure(lesson) is True
+    flood.open_courses = [str(xmas["on_zoom"].id)]
+    flood.save()
+    assert lesson_in_school_closure(lesson) is False
+
+
+def test_the_page_cache_gives_the_same_answers_in_one_query(xmas):
+    lessons = [
+        _lesson(course, START + timedelta(days=offset), hour=9 + i)
+        for i, course in enumerate((xmas["in_room"], xmas["on_zoom"])) for offset in (-1, 0, 5, 18, 19)
+    ]
+    cache: dict = {}
+    with CaptureQueriesContext(connection) as queries:
+        prime_closure_cache(cache, lessons)
+        answers = [lesson_in_school_closure(lesson, cache) for lesson in lessons]
+    assert len(queries) == 1
+    assert answers == [lesson_in_school_closure(lesson) for lesson in lessons]
+    assert answers == [False, True, True, True, False] + [False] * 5
+
+
+# ------------------------------------------------------------- what students see
+def test_the_student_sees_only_the_other_lessons_as_closed(xmas):
+    school = xmas["school"]
+    student = _student(school)
+    api = APIClient()
+    api.force_authenticate(student.user)
+    zoom, room = _lesson(xmas["on_zoom"]), _lesson(xmas["in_room"], hour=12)
+
+    rows = api.get("/api/student/lessons/", {"school_id": str(school.id)}).json()
+    rows = rows["results"] if isinstance(rows, dict) else rows
+    by_id = {row["id"]: row for row in rows}
+    assert by_id[str(zoom.id)]["school_closed"] is False
+    assert by_id[str(room.id)]["school_closed"] is True
+    # and the confirm modal, which asks before offering "book now"
+    assert api.get(f"/api/student/lessons/{zoom.id}/purchase-options/").json()["school_closed"] is False
+    assert api.get(f"/api/student/lessons/{room.id}/purchase-options/").json()["school_closed"] is True
+
+
+# ------------------------------------------------------------- the timetable
+def test_a_lesson_can_be_added_only_to_the_course_that_goes_on(xmas):
+    client = _client(xmas["school"])
+
+    def add(course):
+        return client.post("/api/school/classes/", {
+            "course_id": str(course.id), "date": INSIDE.isoformat(), "start_time": "10:00", "duration_minutes": 60,
+            "frequency": "single",
+        }, format="json")
+
+    assert add(xmas["on_zoom"]).json() == {"created": 1, "skipped_closure_dates": []}
+    refused = add(xmas["in_room"])
+    assert refused.status_code == 400 and refused.json() == {"error": "school_closed", "date": INSIDE.isoformat()}
+
+
+def test_a_weekly_run_skips_the_closure_only_for_the_other_courses(xmas):
+    client = _client(xmas["school"])
+
+    def weekly(course):
+        return client.post("/api/school/classes/", {
+            "course_id": str(course.id), "date": (START - timedelta(days=7)).isoformat(),
+            "end_date": (END + timedelta(days=7)).isoformat(), "start_time": "10:00", "duration_minutes": 60,
+            "frequency": "weekly",
+        }, format="json").json()
+
+    assert weekly(xmas["on_zoom"])["skipped_closure_dates"] == []
+    skipped = weekly(xmas["in_room"])["skipped_closure_dates"]
+    assert skipped and all(START <= date.fromisoformat(day) <= END for day in skipped)
+    inside = Lesson.objects.filter(school=xmas["school"], date__gte=START, date__lte=END)
+    assert set(inside.values_list("course_id", flat=True)) == {xmas["on_zoom"].id}
+
+
+def test_a_lesson_can_be_moved_into_the_closure_only_for_the_course_that_goes_on(xmas):
+    client = _client(xmas["school"])
+    before = START - timedelta(days=2)
+    zoom, room = _lesson(xmas["on_zoom"], before), _lesson(xmas["in_room"], before, hour=12)
+
+    moved = client.patch(f"/api/school/classes/{zoom.id}/", {"date": INSIDE.isoformat()}, format="json")
+    assert moved.status_code == 200, moved.content
+    refused = client.patch(f"/api/school/classes/{room.id}/", {"date": INSIDE.isoformat()}, format="json")
+    assert refused.status_code == 400 and refused.json()["error"] == "school_closed"
+
+
+# ------------------------------------------------------------------ the API
+def test_the_closure_is_saved_with_its_courses_and_refuses_what_is_not_the_schools(xmas):
+    school = xmas["school"]
+    client = _client(school)
+    body = {"date": (END + timedelta(days=30)).isoformat(), "type": "full_day"}
+
+    res = client.post("/api/school/closures/", {**body, "open_courses": [str(xmas["on_zoom"].id)] * 2}, format="json")
+    assert res.status_code == 201, res.content
+    assert res.json()["open_courses"] == [str(xmas["on_zoom"].id)]  # once
+
+    someone_elses = _course(_school(), _type(), "Altrove")
+    for bad in ([str(someone_elses.id)], [str(uuid.uuid4())], ["not-an-id"], "all", [1]):
+        res = client.post("/api/school/closures/", {
+            **body, "date": (END + timedelta(days=40)).isoformat(), "open_courses": bad,
+        }, format="json")
+        assert res.status_code == 400 and "open_courses" in res.json(), (bad, res.content)
+
+    # left unsaid: the whole school is closed, as every closure was before
+    res = client.post("/api/school/closures/", {**body, "date": (END + timedelta(days=50)).isoformat()}, format="json")
+    assert res.status_code == 201 and res.json()["open_courses"] == []
+
+
+def test_changing_the_courses_moves_no_package(xmas):
+    """Which lessons take place is not who gets days back: a package's expiry
+    follows `extends_packages` / `excluded_packages` only."""
+    school, closure = xmas["school"], xmas["closure"]
+    closure.extends_packages = True
+    closure.save()
+    student = _student(school)
+    package = StudentPackage.objects.get(student=student)
+    package.refresh_from_db()
+    expiry = package.expires_at
+
+    res = _client(school).patch(f"/api/school/closures/{closure.id}/", {"open_courses": []}, format="json")
+    assert res.status_code == 200, res.content
+    package.refresh_from_db()
+    assert package.expires_at == expiry
+
+
+# ----------------------------------------------------------- the form's options
+def test_the_form_gets_the_courses_and_what_each_package_is_good_for(xmas):
+    school, lesson_type = xmas["school"], xmas["lesson_type"]
+    other_type = _type("Punte")
+    punte = _course(school, other_type, "Punte")
+    _course(school, lesson_type, "Vecchio corso", active=False)
+    _course(school, lesson_type, "Workshop in attesa", is_special_event=True, event_status="pending")
+    workshop = _course(school, lesson_type, "Workshop di Natale", is_special_event=True, event_status="approved")
+    nameless = _course(school, other_type, "", online=True)
+
+    everything = Package.objects.create(school=school, credits=10, name_it="Tutto")
+    zoom_only = Package.objects.create(school=school, credits=10, name_it="Zoom", mode_filter="online")
+    room_only = Package.objects.create(school=school, credits=10, name_it="Sala", mode_filter="in_person")
+    punte_only = Package.objects.create(school=school, credits=10, name_it="Punte", allowed_lesson_types=[str(other_type.id)])
+    Package.objects.create(school=school, credits=1, name_it="Singola", is_drop_in=True)
+    ticket = Package.objects.create(school=school, credits=1, name_it="Biglietto", event=workshop)
+    Package.objects.create(school=None, credits=10, name_it="HQ")
+
+    body = _client(school).get("/api/school/closures/form-options/").json()
+
+    listed = {course["id"]: course for course in body["courses"]}
+    assert set(listed) == {str(c.id) for c in (xmas["in_room"], xmas["on_zoom"], punte, workshop, nameless)}
+    assert listed[str(xmas["on_zoom"].id)] == {
+        "id": str(xmas["on_zoom"].id), "name": "Classico online", "is_online": True, "is_special_event": False,
+        "lesson_type": {"name_it": "Classico", "name_en": "Classico", "name_fr": "", "name_es": ""},
+    }
+    assert listed[str(nameless.id)]["name"] == "" and listed[str(nameless.id)]["lesson_type"]["name_it"] == "Punte"
+    assert listed[str(workshop.id)]["is_special_event"] is True
+
+    ids = lambda *courses: sorted(str(c.id) for c in courses)  # noqa: E731
+    coverage = {package: sorted(courses) for package, courses in body["coverage"].items()}
+    # an event is paid only by its own ticket, which the form does not list
+    assert coverage[str(everything.id)] == ids(xmas["in_room"], xmas["on_zoom"], punte, nameless)
+    assert coverage[str(zoom_only.id)] == ids(xmas["on_zoom"], nameless)
+    assert coverage[str(room_only.id)] == ids(xmas["in_room"], punte)
+    assert coverage[str(punte_only.id)] == ids(punte, nameless)
+    assert set(coverage) == {str(p.id) for p in (everything, zoom_only, room_only, punte_only)}
+    assert str(ticket.id) not in coverage
+
+
+def test_what_a_package_is_good_for_is_what_booking_would_accept(xmas):
+    """The form's coverage and the booking engine must never disagree: a
+    package said to cover a course books its lessons, one said not to is
+    refused."""
+    school = xmas["school"]
+    zoom_only = Package.objects.create(school=school, credits=10, mode_filter="online")
+    assert package_covers_course(zoom_only, xmas["on_zoom"]) is True
+    assert package_covers_course(zoom_only, xmas["in_room"]) is False
+
+    user = User.objects.create(email=f"stu-{uuid.uuid4().hex[:8]}@example.com", role=Role.STUDENT, roles=[Role.STUDENT])
+    student = Student.objects.create(user=user, name="Zoe", school=school)
+    SchoolStudent.objects.create(school=school, student=student)
+    StudentPackage.objects.create(
+        student=student, school=school, package=zoom_only, credits_total=10, credits_remaining=10,
+        expires_at=timezone.now() + timedelta(days=90),
+    )
+    after = END + timedelta(days=3)
+    assert book_lesson(student, _lesson(xmas["on_zoom"], after)).status == "confirmed"
+    with pytest.raises(BookingError):
+        book_lesson(student, _lesson(xmas["in_room"], after, hour=12))

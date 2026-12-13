@@ -225,6 +225,25 @@ class SchoolClosureSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(f"Unknown package: {', '.join(unknown)}")
         return ids
 
+    def validate_open_courses(self, value):
+        """Ids of the school's own courses, as strings: the ones whose lessons
+        go on during this closure (catalog.services.date_in_school_closure)."""
+        from catalog.models import Course
+
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise serializers.ValidationError("A list of course ids.")
+        try:
+            ids = [str(u) for u in dict.fromkeys(parse_uuid_list(value, "open_courses"))]
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        if not ids:
+            return []
+        known = set(map(str, Course.objects.filter(pk__in=ids, school_id=self._school_id()).values_list("pk", flat=True)))
+        unknown = [i for i in ids if i not in known]
+        if unknown:
+            raise serializers.ValidationError(f"Unknown course: {', '.join(unknown)}")
+        return ids
+
     def _with_hidden(self, validated_data):
         # The school's form lists its own packages only: an HQ package flagged
         # as not extended by closures is added here, or the flag would be lost.

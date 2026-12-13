@@ -69,7 +69,27 @@ def _as_uuid(value):
         return value
 
 
-def date_in_school_closure(school_id, d) -> bool:
+def _closures_covering(school_id, d) -> tuple:
+    """The closures of the school that cover day `d`, each as the set of
+    courses it lets go on (SchoolClosure.open_courses). Empty: an open day."""
+    from schools.models import SchoolClosure
+
+    rows = SchoolClosure.objects.filter(school_id=school_id, date__lte=d).filter(
+        models.Q(end_date__isnull=True, date=d) | models.Q(end_date__isnull=False, end_date__gte=d)
+    ).values_list("open_courses", flat=True)
+    return tuple(frozenset(map(str, open_courses or ())) for open_courses in rows)
+
+
+def _closed_for(covering, course_id) -> bool:
+    """Whether a lesson of `course_id` is shut out by the closures covering
+    its day. A course goes on only when EVERY closure of the day names it:
+    two overlapping closures do not open what one of them closes. No course
+    (a date asked about on its own, a lesson whose course is gone): closed by
+    any closure."""
+    return any(course_id is None or str(course_id) not in open_courses for open_courses in covering)
+
+
+def date_in_school_closure(school_id, d, *, course_id=None) -> bool:
     """QA #8: `SchoolClosure` (date [, end_date] range per school) was recorded
     but never checked anywhere — a student could book, and a course's weekly
     generator would happily create, a lesson on a day the school is shut.
@@ -82,12 +102,25 @@ def date_in_school_closure(school_id, d) -> bool:
     it) plumb through consistently. Blocking the full day is the safe
     default — worst case a school marks a slot booked when it meant only the
     morning off, which they can fix by narrowing the closure, versus silently
-    letting a booking through on a day the school is actually closed."""
-    from schools.models import SchoolClosure
+    letting a booking through on a day the school is actually closed.
 
-    return SchoolClosure.objects.filter(school_id=school_id, date__lte=d).filter(
-        models.Q(end_date__isnull=True, date=d) | models.Q(end_date__isnull=False, end_date__gte=d)
-    ).exists()
+    `course_id`: the course the lesson belongs (or will belong) to. A closure
+    can name the courses that go on while the doors are shut
+    (`SchoolClosure.open_courses`): for those the day is not closed. Without
+    it the question is about the day itself."""
+    return _closed_for(_closures_covering(school_id, d), course_id)
+
+
+def lesson_in_school_closure(lesson, cache: dict | None = None) -> bool:
+    """The one question every reader asks: is this lesson shut out by a
+    closure? `cache`: (school_id, date) -> the closures covering that day,
+    kept for one request (`prime_closure_cache` fills it for a whole page)."""
+    if cache is None:
+        return date_in_school_closure(lesson.school_id, lesson.date, course_id=lesson.course_id)
+    key = (lesson.school_id, lesson.date)
+    if key not in cache:
+        cache[key] = _closures_covering(*key)
+    return _closed_for(cache[key], lesson.course_id)
 
 
 # Lesson feeds (student calendar, public upcoming, school and teacher
@@ -104,10 +137,11 @@ LESSON_FEED_ORDER = (
 
 
 def prime_closure_cache(cache: dict, lessons) -> None:
-    """Fill `cache[(school_id, date)] -> bool` for every lesson in one query,
-    the batch twin of `date_in_school_closure` (same rule: a row covers `d`
-    when date == d with no end_date, or date <= d <= end_date). Serializers
-    read that cache per lesson, which cost one EXISTS per distinct (school,
+    """Fill `cache[(school_id, date)]` -- the closures covering that day, as
+    `_closures_covering` returns them -- for every lesson in one query (same
+    rule: a row covers `d` when date == d with no end_date, or date <= d <=
+    end_date). Serializers read it per lesson through
+    `lesson_in_school_closure`, which cost one query per distinct (school,
     date) pair — ~3 s on a 500-lesson page. Keys already present are kept."""
     from schools.models import SchoolClosure
 
@@ -119,13 +153,13 @@ def prime_closure_cache(cache: dict, lessons) -> None:
     by_school: dict = {}
     rows = SchoolClosure.objects.filter(school_id__in={s for s, _ in pairs}, date__lte=hi).filter(
         models.Q(end_date__isnull=True, date__gte=lo) | models.Q(end_date__isnull=False, end_date__gte=lo)
-    ).values_list("school_id", "date", "end_date")
-    for school_id, start, end in rows:
-        by_school.setdefault(school_id, []).append((start, end))
+    ).values_list("school_id", "date", "end_date", "open_courses")
+    for school_id, start, end, open_courses in rows:
+        by_school.setdefault(school_id, []).append((start, end, frozenset(map(str, open_courses or ()))))
     for school_id, d in pairs:
-        cache[(school_id, d)] = any(
-            (end is None and start == d) or (end is not None and start <= d <= end)
-            for start, end in by_school.get(school_id, ())
+        cache[(school_id, d)] = tuple(
+            open_courses for start, end, open_courses in by_school.get(school_id, ())
+            if (end is None and start == d) or (end is not None and start <= d <= end)
         )
 
 

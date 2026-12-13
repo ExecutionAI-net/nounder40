@@ -854,9 +854,11 @@ def assert_bookable(student, lesson, *, now=None):
     # Checked here (not just at lesson-generation time) so an existing lesson
     # that predates the closure is still blocked from new bookings, without
     # us touching bookings/lessons that already existed on it (out of scope).
-    from catalog.services import date_in_school_closure
+    # A closure can name the courses that go on while the doors are shut
+    # (SchoolClosure.open_courses): their lessons are not closed.
+    from catalog.services import lesson_in_school_closure
 
-    if date_in_school_closure(lesson.school_id, lesson.date):
+    if lesson_in_school_closure(lesson):
         raise BookingError("school_closed")
     if (lesson.current_bookings or 0) >= (lesson.max_capacity or 0):
         raise BookingError("full")
@@ -892,6 +894,24 @@ def package_covers_lesson(package, lesson) -> bool:
         and _package_event_matches(package, lesson)
         and _package_type_matches(package, lesson)
         and _package_mode_matches(package, lesson)
+    )
+
+
+def package_covers_course(package, course) -> bool:
+    """Is `package` good for the lessons of `course`? The three dimensions a
+    booking checks lesson by lesson (event, type, delivery mode), read on the
+    course itself. For the closure form (schools.views), which has to tell a
+    package whose courses all go on during a closure from one that loses
+    them: never a second copy of these rules."""
+    from types import SimpleNamespace
+
+    like = SimpleNamespace(
+        course_id=course.id, course=course, lesson_type_id=course.lesson_type_id, is_online=course.is_online,
+    )
+    return (
+        _package_event_matches(package, like)
+        and _package_type_matches(package, like)
+        and _package_mode_matches(package, like)
     )
 
 
@@ -1296,7 +1316,7 @@ def _spot_alert_blocker(lesson, *, now) -> str | None:
     """Why nobody could take a seat on this lesson even if one opened: the
     gates `assert_bookable` applies to everyone (minus the ones about the
     student herself), plus the course's own switch."""
-    from catalog.services import date_in_school_closure
+    from catalog.services import lesson_in_school_closure
 
     course = lesson.course if lesson.course_id else None
     if course is None or not course.waitlist_enabled:
@@ -1308,7 +1328,7 @@ def _spot_alert_blocker(lesson, *, now) -> str | None:
         return "lesson_already_started"
     if lesson_dt - now < timedelta(hours=_min_notice_hours(lesson)):
         return "min_notice"
-    if date_in_school_closure(lesson.school_id, lesson.date):
+    if lesson_in_school_closure(lesson):
         return "school_closed"
     return None
 

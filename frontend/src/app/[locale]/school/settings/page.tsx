@@ -33,6 +33,53 @@ type Closure = {
   extended_count: number
   /** Catalog packages this closure leaves alone (unticked in the form). */
   excluded_packages: string[]
+  /** Courses whose lessons go on during the closure: bookable and schedulable
+   *  on these days, while every other lesson of the school is blocked. */
+  open_courses: string[]
+}
+
+/** A course as the closure form lists it (GET /school/closures/form-options/). */
+type ClosureCourse = {
+  id: string
+  name: string
+  is_online: boolean
+  is_special_event: boolean
+  /** The name to show when the course has none of its own */
+  lesson_type: TranslatedNames
+}
+
+/** `coverage`: for each catalog package, the listed courses it can book (the
+ *  booking engine's own rule, computed server-side). */
+type ClosureFormOptions = { courses: ClosureCourse[]; coverage: Record<string, string[]> }
+
+/** What the courses that go on mean for a package: every course it can book
+ *  goes on, none does, some do. `null`: it books none of the listed courses. */
+type PackageFate = 'continues' | 'stops' | 'mixed' | null
+
+function packageFate(covered: string[] | undefined, openCourses: string[]): PackageFate {
+  if (!covered || covered.length === 0) return null
+  const open = covered.filter((id) => openCourses.includes(id)).length
+  return open === 0 ? 'stops' : open === covered.length ? 'continues' : 'mixed'
+}
+
+/** The packages the form proposes to leave out of the days given back: the
+ *  ones flagged so in the package form, and the ones whose courses all go on
+ *  (nothing is lost to the closure). A package the school ticked or unticked
+ *  by hand keeps the school's choice. */
+function proposedExclusions(
+  packages: ClosurePackage[], coverage: Record<string, string[]>, openCourses: string[],
+  current: string[], touched: string[],
+): string[] {
+  return packages.filter((p) => touched.includes(p.id)
+    ? current.includes(p.id)
+    : !p.extended_by_closures || packageFate(coverage[p.id], openCourses) === 'continues',
+  ).map((p) => p.id)
+}
+
+const EMPTY_CLOSURE = {
+  date: '', end_date: '', notes: '', extends_packages: false, excluded_packages: [] as string[],
+  // "Some courses go on" and which ones; the packages ticked or unticked by hand
+  some_courses_open: false, open_courses: [] as string[], touched_packages: [] as string[],
 }
 
 /** A catalog package as the closure form lists it (GET /school/packages/). */
@@ -81,9 +128,11 @@ export default function SchoolSettingsPage() {
 
   // Closure days
   const [closures, setClosures] = useState<Closure[]>([])
-  const [newClosure, setNewClosure] = useState({ date: '', end_date: '', notes: '', extends_packages: false, excluded_packages: [] as string[] })
+  const [newClosure, setNewClosure] = useState(EMPTY_CLOSURE)
   // The school's catalog, for the "which packages" list of a closure that gives days back
   const [closurePackages, setClosurePackages] = useState<ClosurePackage[]>([])
+  // The school's courses, for "which courses go on", and what each package can book
+  const [closureOptions, setClosureOptions] = useState<ClosureFormOptions>({ courses: [], coverage: {} })
   const [addingClosure, setAddingClosure] = useState(false)
   const [closureError, setClosureError] = useState<string | null>(null)
   // "N packages extended" after a closure that gives its days back is saved
@@ -91,11 +140,13 @@ export default function SchoolSettingsPage() {
 
   useEffect(() => {
     async function load() {
-      const [school, cls, pkgs] = await Promise.all([
+      const [school, cls, pkgs, options] = await Promise.all([
         apiFetch<Settings>('/school/profile/').catch(() => null),
         apiFetch<Closure[]>('/school/closures/').catch(() => []),
         apiFetch<ClosurePackage[]>('/school/packages/').catch(() => [] as ClosurePackage[]),
+        apiFetch<ClosureFormOptions>('/school/closures/form-options/').catch(() => ({ courses: [], coverage: {} })),
       ])
+      setClosureOptions({ courses: options.courses ?? [], coverage: options.coverage ?? {} })
       // Drop-ins and event tickets expire with their lesson: never extended, never
       // listed. Deactivated packages stay: students still hold valid purchases.
       setClosurePackages(pkgs.filter((p) => !p.is_drop_in && !p.event))
@@ -197,11 +248,12 @@ export default function SchoolSettingsPage() {
           notes: newClosure.notes || '',
           extends_packages: newClosure.extends_packages,
           excluded_packages: newClosure.extends_packages ? newClosure.excluded_packages : [],
+          open_courses: newClosure.some_courses_open ? newClosure.open_courses : [],
         }),
       })
       setClosures((c) => [...c, data].sort((a, b) => a.date.localeCompare(b.date)))
       if (data.extends_packages) setClosureNotice(data.extended_count)
-      setNewClosure({ date: '', end_date: '', notes: '', extends_packages: false, excluded_packages: [] })
+      setNewClosure(EMPTY_CLOSURE)
     } catch (err) {
       const body = err instanceof ApiError && typeof err.body === 'object' && err.body
         ? (err.body as Record<string, unknown>) : null
@@ -218,6 +270,33 @@ export default function SchoolSettingsPage() {
       const p = closurePackages.find((x) => x.id === id)
       return p ? localizedName(p, uiLocale, '—') : t('closureOtherPackage')
     }).join(', ')
+  }
+
+  function courseLabel(course: ClosureCourse): string {
+    return course.name || localizedName(course.lesson_type, uiLocale, '—')
+  }
+
+  // Names of the courses that go on during a closure; one that is no longer
+  // listed (deactivated since) gets a generic label rather than vanishing.
+  function openCourseNames(c: Closure): string {
+    return (c.open_courses ?? []).map((id) => {
+      const course = closureOptions.courses.find((x) => x.id === id)
+      return course ? courseLabel(course) : t('closureOtherCourse')
+    }).join(', ')
+  }
+
+  // The courses that go on in the closure being written, and the packages the
+  // form proposes to leave out for them (the school's own ticks are kept)
+  const openCourses = newClosure.some_courses_open ? newClosure.open_courses : []
+  function withOpenCourses(c: typeof EMPTY_CLOSURE, someOpen: boolean, courses: string[]): typeof EMPTY_CLOSURE {
+    return {
+      ...c,
+      some_courses_open: someOpen,
+      open_courses: courses,
+      excluded_packages: c.extends_packages
+        ? proposedExclusions(closurePackages, closureOptions.coverage, someOpen ? courses : [], c.excluded_packages, c.touched_packages)
+        : [],
+    }
   }
 
   async function deleteClosure(closure: Closure) {
@@ -428,12 +507,56 @@ export default function SchoolSettingsPage() {
           <label className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
             <input
               type="checkbox"
+              checked={newClosure.some_courses_open}
+              onChange={(e) => setNewClosure((c) => withOpenCourses(c, e.target.checked, c.open_courses))}
+              className="mt-0.5 rounded border-gray-300 text-[#6B1F3A] focus:ring-[#6B1F3A]/20"
+            />
+            <span>
+              {t('closureOpenCourses')}
+              <span className="block text-xs text-gray-400 mt-0.5">{t('closureOpenCoursesHelp')}</span>
+            </span>
+          </label>
+          {newClosure.some_courses_open && (
+            <div className="ml-6 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
+              <p className="text-xs font-medium text-gray-700 mb-2">{t('closureCoursesTitle')}</p>
+              {closureOptions.courses.length === 0 ? (
+                <p className="text-xs text-gray-400">{t('closureNoCourses')}</p>
+              ) : (
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                  {closureOptions.courses.map((course) => (
+                    <label key={course.id} className="flex items-center gap-1.5 text-sm text-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newClosure.open_courses.includes(course.id)}
+                        onChange={(e) => setNewClosure((c) => withOpenCourses(c, true, e.target.checked
+                          ? [...c.open_courses, course.id]
+                          : c.open_courses.filter((id) => id !== course.id)))}
+                        className="rounded border-gray-300 text-[#6B1F3A] focus:ring-[#6B1F3A]/20"
+                      />
+                      <span>
+                        {courseLabel(course)}
+                        {course.is_online && <span className="text-xs text-gray-400"> ({t('closureCourseOnline')})</span>}
+                        {course.is_special_event && <span className="text-xs text-gray-400"> ({t('closureCourseEvent')})</span>}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <label className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+            <input
+              type="checkbox"
               checked={newClosure.extends_packages}
               onChange={(e) => setNewClosure((c) => ({
                 ...c,
                 extends_packages: e.target.checked,
-                // Proposal from the package flag; the school decides below, closure by closure
-                excluded_packages: e.target.checked ? closurePackages.filter((p) => !p.extended_by_closures).map((p) => p.id) : [],
+                // Proposal from the package flag and from the courses that go
+                // on; the school decides below, closure by closure
+                touched_packages: [],
+                excluded_packages: e.target.checked
+                  ? proposedExclusions(closurePackages, closureOptions.coverage, c.some_courses_open ? c.open_courses : [], [], [])
+                  : [],
               }))}
               className="mt-0.5 rounded border-gray-300 text-[#6B1F3A] focus:ring-[#6B1F3A]/20"
             />
@@ -449,25 +572,35 @@ export default function SchoolSettingsPage() {
               {closurePackages.length === 0 ? (
                 <p className="text-xs text-gray-400">{t('closureNoPackages')}</p>
               ) : (
-                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                <div className="space-y-1.5">
                   {closurePackages.map((p) => {
                     const on = !newClosure.excluded_packages.includes(p.id)
+                    const fate = packageFate(closureOptions.coverage[p.id], openCourses)
+                    // No days back and no lesson to book: the one combination
+                    // that leaves a student with nothing
+                    const stranded = !on && fate === 'stops'
                     return (
-                      <label key={p.id} className="flex items-center gap-1.5 text-sm text-gray-700 cursor-pointer">
+                      <label key={p.id} className="flex items-start gap-1.5 text-sm text-gray-700 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={on}
                           onChange={(e) => setNewClosure((c) => ({
                             ...c,
+                            touched_packages: c.touched_packages.includes(p.id) ? c.touched_packages : [...c.touched_packages, p.id],
                             excluded_packages: e.target.checked
                               ? c.excluded_packages.filter((id) => id !== p.id)
                               : [...c.excluded_packages, p.id],
                           }))}
-                          className="rounded border-gray-300 text-[#6B1F3A] focus:ring-[#6B1F3A]/20"
+                          className="mt-0.5 rounded border-gray-300 text-[#6B1F3A] focus:ring-[#6B1F3A]/20"
                         />
-                        <span className={on ? '' : 'text-gray-400 line-through'}>
-                          {localizedName(p, uiLocale, '—')}
-                          {!p.active && <span className="text-xs text-gray-400"> ({t('closureInactiveTag')})</span>}
+                        <span>
+                          <span className={on ? '' : 'text-gray-400 line-through'}>
+                            {localizedName(p, uiLocale, '—')}
+                            {!p.active && <span className="text-xs text-gray-400"> ({t('closureInactiveTag')})</span>}
+                          </span>
+                          {stranded && <span className="block text-xs text-amber-700">{t('closurePackageStranded')}</span>}
+                          {!stranded && fate === 'continues' && <span className="block text-xs text-gray-400">{t('closurePackageContinues')}</span>}
+                          {fate === 'mixed' && <span className="block text-xs text-gray-400">{t('closurePackageMixed')}</span>}
                         </span>
                       </label>
                     )
@@ -518,6 +651,9 @@ export default function SchoolSettingsPage() {
                       </span>
                       {c.notes && (
                         <span className="block text-xs text-amber-700 mt-0.5">{c.notes}</span>
+                      )}
+                      {(c.open_courses ?? []).length > 0 && (
+                        <span className="block text-xs text-gray-600 mt-0.5">{t('closureOpenPill', { names: openCourseNames(c) })}</span>
                       )}
                       {c.extends_packages && (
                         <span className="block text-xs text-[#6B1F3A] mt-0.5">
