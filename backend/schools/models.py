@@ -209,6 +209,16 @@ class SchoolClosure(UUIDModel):
     # from Package.extended_by_closures, decided closure by closure. A grant
     # with no catalog package is never in here. PACKAGE_EXTENSIONS.md §1.
     excluded_packages = models.JSONField(default=list, blank=True)
+    # Courses (ids as strings) whose lessons go on during THIS closure: the
+    # doors are shut and that course still runs -- the Zoom classes over
+    # Christmas, a workshop. Their lessons stay bookable and can be scheduled
+    # on these days; every other lesson of the school is blocked as before
+    # (catalog.services.date_in_school_closure). Chosen in the closure form,
+    # closure by closure (Carlo, 2026-12-13: by course, not by "online", so a
+    # school decides each one); empty = the whole school is closed. It says
+    # which lessons take place, not who gets days back: that is
+    # `excluded_packages`, which the form only proposes from this list.
+    open_courses = models.JSONField(default=list, blank=True)
 
     class Meta:
         db_table = "school_closures"

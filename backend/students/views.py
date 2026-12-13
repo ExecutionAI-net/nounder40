@@ -518,7 +518,7 @@ class StudentLessonPurchaseOptionsView(APIView):
         # questo e' l'unico punto in cui la modale interroga il server prima di
         # decidere cosa mostrare — lo stesso posto da cui passa
         # `free_lesson_available` (R2-H13).
-        from catalog.services import date_in_school_closure
+        from catalog.services import lesson_in_school_closure
 
         # Nessun filtro sullo stato Stripe della scuola: il drop-in si mostra
         # comunque e il rifiuto (`school_not_connected`) arriva al click, come
@@ -528,7 +528,7 @@ class StudentLessonPurchaseOptionsView(APIView):
             "drop_in": shape(resolve_drop_in_package(lesson), with_unit_price=False),
             "upsell": shape(resolve_upsell_package(lesson), with_unit_price=True),
             "free_lesson_available": free_lesson_available,
-            "school_closed": date_in_school_closure(lesson.school_id, lesson.date),
+            "school_closed": lesson_in_school_closure(lesson),
         })
 
 

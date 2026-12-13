@@ -861,7 +861,7 @@ class SchoolCourseDetailView(APIView):
                 while cursor <= end_date and len(inserts) < 200:
                     # QA #8: same closure-date skip as course creation.
                     if (cursor, st_hhmm) not in occupied:
-                        if date_in_school_closure(school_id, cursor):
+                        if date_in_school_closure(school_id, cursor, course_id=course.id):
                             skipped_closures.append(cursor.isoformat())
                         else:
                             inserts.append(build_lesson(sched, cursor, st_time, end_time))
@@ -937,7 +937,7 @@ class SchoolCourseDetailView(APIView):
             for d in sorted(desired):
                 if d in existing_dates:
                     continue
-                if date_in_school_closure(school_id, d):
+                if date_in_school_closure(school_id, d, course_id=course.id):
                     skipped_closures.append(d.isoformat())
                     continue
                 inserts.append(build_lesson(sched, d, st_time, end_time))
@@ -1059,7 +1059,7 @@ class SchoolClassCreateView(APIView):
             # risposta era `{"created": 0}` 200 — la scuola credeva di aver
             # creato la lezione. Una singola su un giorno di chiusura ora e'
             # un errore esplicito con la data.
-            if date_in_school_closure(school_id, single_date):
+            if date_in_school_closure(school_id, single_date, course_id=course.id):
                 return Response(
                     {"error": "school_closed", "date": single_date.isoformat()}, status=400
                 )
@@ -1073,7 +1073,7 @@ class SchoolClassCreateView(APIView):
             while current <= end_dt and len(lessons) < 200:
                 # QA #8: skip closure dates here too, same as course creation.
                 # QA R2-M7: e le date saltate tornano nella risposta.
-                if date_in_school_closure(school_id, current):
+                if date_in_school_closure(school_id, current, course_id=course.id):
                     skipped_closures.append(current.isoformat())
                 else:
                     lessons.append(Lesson(date=current, **base_kwargs))
@@ -1186,7 +1186,9 @@ class SchoolClassDetailView(APIView):
             # QA SCH-R2-14 / R2-M7: spostare una lezione su un giorno di
             # chiusura riusciva (200) e produceva una lezione che nessuno puo'
             # prenotare (bookings.services -> `school_closed`).
-            if new_date != lesson.date and date_in_school_closure(school_id, new_date):
+            if new_date != lesson.date and date_in_school_closure(
+                school_id, new_date, course_id=lesson.course_id
+            ):
                 return Response({"error": "school_closed", "date": new_date.isoformat()}, status=400)
             lesson.date = new_date
             fields.append("date")

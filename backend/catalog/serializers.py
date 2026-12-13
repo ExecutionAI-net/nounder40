@@ -513,13 +513,9 @@ class LessonBookingSerializer(serializers.ModelSerializer):
     def get_school_closed(self, obj) -> bool:
         """ST-R4-05: the card said "10 seats · Book" on a closure day; only the
         confirm modal knew. One closure lookup per (school, date) per request."""
-        from .services import date_in_school_closure
+        from .services import lesson_in_school_closure
 
-        cache = self.context.setdefault("_closure_cache", {})
-        key = (obj.school_id, obj.date)
-        if key not in cache:
-            cache[key] = date_in_school_closure(obj.school_id, obj.date)
-        return cache[key]
+        return lesson_in_school_closure(obj, self.context.setdefault("_closure_cache", {}))
 
     def get_school_rooms(self, obj):
         return self._nested("room", obj.room if obj.room_id else None, _BookingRoomSerializer)
@@ -572,13 +568,9 @@ class PublicUpcomingLessonSerializer(serializers.ModelSerializer):
         """ST-R4-05: the card said "10 seats · Book" on a closure day and only
         the confirm modal knew the school was shut. One lookup per (school,
         date) per request."""
-        from .services import date_in_school_closure
+        from .services import lesson_in_school_closure
 
-        cache = self.context.setdefault("_closure_cache", {})
-        key = (obj.school_id, obj.date)
-        if key not in cache:
-            cache[key] = date_in_school_closure(obj.school_id, obj.date)
-        return cache[key]
+        return lesson_in_school_closure(obj, self.context.setdefault("_closure_cache", {}))
 
     def _spots(self, obj) -> int:
         return max(0, (obj.max_capacity or 0) - (obj.current_bookings or 0))
