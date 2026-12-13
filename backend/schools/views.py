@@ -9,7 +9,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.params import ensure_object_body, parse_email, parse_int, parse_uuid
+from core.params import ensure_object_body, parse_date, parse_email, parse_int, parse_uuid
 from core.viewsets import HQOnlyModelViewSet, SchoolScopedModelViewSet, active_school_id, is_hq
 
 from .models import (
@@ -344,10 +344,13 @@ class SchoolClosureViewSet(SchoolScopedModelViewSet):
         - `courses`: the school's active courses, special events included
           while HQ's approval stands (the only ones that can be booked);
         - `coverage`: for each catalog package the form lists, the courses
-          above it can book -- by the booking engine's own rule, read on the
-          lessons each course has ahead: a course with lessons both in the
-          room and on Zoom is covered by either kind of package
-          (bookings.services.package_covers_course). A package whose courses
+          above it can book -- by the booking engine's own rule, read on each
+          course's lessons: a course with lessons both in the room and on
+          Zoom is covered by either kind of package
+          (bookings.services.package_covers_course). `?from=&to=` are the
+          closure's days as written so far: the lessons of those days are
+          the ones read, the ones ahead when a course has none there (or the
+          form has no date yet). A package whose courses
           all go on loses nothing to the closure; one whose courses all stop
           can neither book nor, unticked, get its days back."""
         from bookings.services import course_lesson_shapes, package_covers_course
@@ -364,7 +367,9 @@ class SchoolClosureViewSet(SchoolScopedModelViewSet):
             .order_by(F("sort_order").asc(nulls_last=True), "name", "id")
         )
         packages = Package.objects.filter(school_id=school_id, is_drop_in=False, event__isnull=True)
-        shapes = course_lesson_shapes(course.id for course in courses)
+        start = parse_date(request.query_params.get("from"), "from")
+        end = parse_date(request.query_params.get("to"), "to")
+        shapes = course_lesson_shapes((course.id for course in courses), start=start or end, end=end or start)
         return Response({
             "courses": [
                 {

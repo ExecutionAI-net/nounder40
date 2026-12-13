@@ -2760,6 +2760,7 @@
       "closurePackageMixed": "Alcuni dei suoi corsi continuano.",
       "closurePackageStranded": "Nessuno dei suoi corsi continua: chi ha questo pacchetto non può prenotare e non riceve i giorni.",
       "closureNoPackages": "Nessun pacchetto a catalogo: ogni pacchetto comprato in seguito riceverà questi giorni.",
+      "closurePackagesUnavailable": "L’elenco dei pacchetti non è disponibile: resta la proposta impostata nel form di ogni pacchetto, o la scelta già salvata per questa chiusura.",
       "closureDaysGiven": "{count, plural, one {# giorno restituito} other {# giorni restituiti}}",
       "closureExcept": "tranne {names}",
       "closureInactiveTag": "disattivato",

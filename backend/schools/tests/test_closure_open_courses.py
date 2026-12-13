@@ -466,3 +466,69 @@ def test_the_edit_form_rewrites_a_saved_closure(xmas):
     # and the closure is a whole-school one again
     with pytest.raises(BookingError, match="school_closed"):
         book_lesson(Student.objects.get(pk=package.student_id), _lesson(xmas["on_zoom"], START))
+
+
+def test_a_saved_closure_can_still_be_saved_after_a_course_or_a_package_is_gone(xmas):
+    """What a saved closure already names is not asked about again: a course
+    or a package deleted since must not make every later save fail."""
+    school, closure = xmas["school"], xmas["closure"]
+    gone_course, gone_package = str(uuid.uuid4()), str(uuid.uuid4())
+    SchoolClosure.objects.filter(pk=closure.pk).update(
+        open_courses=[str(xmas["on_zoom"].id), gone_course], excluded_packages=[gone_package], extends_packages=True,
+    )
+    client = _client(school)
+    url = f"/api/school/closures/{closure.id}/"
+
+    res = client.patch(url, {
+        "notes": "Natale", "open_courses": [str(xmas["on_zoom"].id), gone_course], "excluded_packages": [gone_package],
+    }, format="json")
+    assert res.status_code == 200, res.content
+    assert res.json()["open_courses"] == [str(xmas["on_zoom"].id), gone_course]
+    # taken off the list, it is gone for good; a new unknown id is still refused
+    res = client.patch(url, {"open_courses": [str(xmas["on_zoom"].id)]}, format="json")
+    assert res.status_code == 200 and res.json()["open_courses"] == [str(xmas["on_zoom"].id)]
+    for field, value in (("open_courses", [gone_course]), ("excluded_packages", [str(uuid.uuid4())])):
+        res = client.patch(url, {field: value}, format="json")
+        assert res.status_code == 400 and field in res.json(), res.content
+
+
+def test_what_a_package_is_good_for_is_read_on_the_days_of_the_closure(xmas):
+    """One Zoom class next week does not make a room course count as "on
+    Zoom" over Christmas: the form asks about the closure's own days, and the
+    lessons ahead answer only for a course with none on those days."""
+    school, lesson_type = xmas["school"], xmas["lesson_type"]
+    zoom_only = Package.objects.create(school=school, credits=10, mode_filter="online")
+    room_only = Package.objects.create(school=school, credits=10, mode_filter="in_person")
+    client = _client(school)
+
+    room = _course(school, lesson_type, "Sala, un recupero su Zoom")
+    one_off = _lesson(room, START - timedelta(days=3))
+    Lesson.objects.filter(pk=one_off.pk).update(is_online=True)
+    _lesson(room, INSIDE)
+    elsewhere = _course(school, lesson_type, "Fuori dalla chiusura")  # no lesson on those days
+    Lesson.objects.filter(pk=_lesson(elsewhere, END + timedelta(days=5)).pk).update(is_online=True)
+
+    def coverage(**params):
+        return client.get("/api/school/closures/form-options/", params).json()["coverage"]
+
+    days = {"from": START.isoformat(), "to": END.isoformat()}
+    over_the_closure, with_no_dates = coverage(**days), coverage()
+    assert str(room.id) not in over_the_closure[str(zoom_only.id)]
+    assert str(room.id) in over_the_closure[str(room_only.id)]
+    assert str(room.id) in with_no_dates[str(zoom_only.id)] and str(room.id) in with_no_dates[str(room_only.id)]
+    # no lesson on those days: the ones ahead say what the course is
+    assert str(elsewhere.id) in over_the_closure[str(zoom_only.id)]
+    assert str(elsewhere.id) not in over_the_closure[str(room_only.id)]
+    # a single day, and the day of the Zoom class itself
+    assert str(room.id) not in coverage(**{"from": INSIDE.isoformat()})[str(zoom_only.id)]
+    the_zoom_day = coverage(**{"from": one_off.date.isoformat()})
+    assert str(room.id) in the_zoom_day[str(zoom_only.id)] and str(room.id) not in the_zoom_day[str(room_only.id)]
+    # a closure already past is still read on its own days
+    old = _lesson(room, date.today() - timedelta(days=20))
+    Lesson.objects.filter(pk=old.pk).update(is_online=True)
+    assert str(room.id) in coverage(**{"from": old.date.isoformat()})[str(zoom_only.id)]
+
+    assert client.get("/api/school/closures/form-options/", {"from": "tomorrow"}).status_code == 400
+    with CaptureQueriesContext(connection) as queries:
+        coverage(**days)
+    assert sum('FROM "lessons"' in q["sql"] for q in queries) == 1

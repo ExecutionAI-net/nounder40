@@ -144,12 +144,18 @@ export default function SchoolSettingsPage() {
   const [newClosure, setNewClosure] = useState(EMPTY_CLOSURE)
   // The school's catalog, for the "which packages" list of a closure that gives days back
   const [closurePackages, setClosurePackages] = useState<ClosurePackage[]>([])
+  // False when the catalog could not be read (a role without that section, a
+  // failed request): the form then has no list to show and sends none
+  const [closurePackagesLoaded, setClosurePackagesLoaded] = useState(true)
   // The school's courses, for "which courses go on", and what each package can book
   const [closureOptions, setClosureOptions] = useState<ClosureFormOptions>({ courses: [], coverage: {} })
   const [addingClosure, setAddingClosure] = useState(false)
   // The saved closure the form is rewriting ("Edit" on its row), or none: a new one
   const [editingClosure, setEditingClosure] = useState<Closure | null>(null)
   const closureFormRef = useRef<HTMLDivElement>(null)
+  // The latest request for the form's options: an answer that arrives after
+  // the dates have changed again is dropped
+  const optionsRequest = useRef(0)
   const [closureError, setClosureError] = useState<string | null>(null)
   // "N packages extended" after a closure that gives its days back is saved
   const [closureNotice, setClosureNotice] = useState<number | null>(null)
@@ -159,13 +165,14 @@ export default function SchoolSettingsPage() {
       const [school, cls, pkgs, options] = await Promise.all([
         apiFetch<Settings>('/school/profile/').catch(() => null),
         apiFetch<Closure[]>('/school/closures/').catch(() => []),
-        apiFetch<ClosurePackage[]>('/school/packages/').catch(() => [] as ClosurePackage[]),
+        apiFetch<ClosurePackage[]>('/school/packages/').catch(() => null),
         apiFetch<ClosureFormOptions>('/school/closures/form-options/').catch(() => ({ courses: [], coverage: {} })),
       ])
       setClosureOptions({ courses: options.courses ?? [], coverage: options.coverage ?? {} })
       // Drop-ins and event tickets expire with their lesson: never extended, never
       // listed. Deactivated packages stay: students still hold valid purchases.
-      setClosurePackages(pkgs.filter((p) => !p.is_drop_in && !p.event))
+      setClosurePackagesLoaded(pkgs !== null)
+      setClosurePackages((pkgs ?? []).filter((p) => !p.is_drop_in && !p.event))
       if (school) {
         setSettings({
           cancellation_policy_hours: school.cancellation_policy_hours ?? 24,
@@ -243,6 +250,22 @@ export default function SchoolSettingsPage() {
     setNavSaving(false)
   }
 
+  // What each package can book is read on the closure's own days (a room
+  // course with one Zoom class next week is not "on Zoom" over Christmas), so
+  // it is asked again whenever the dates change. The ticks the school has not
+  // touched follow the answer.
+  async function loadClosureOptions(date: string, end: string) {
+    const mine = ++optionsRequest.current
+    const query = date ? `?from=${date}&to=${end || date}` : ''
+    const options = await apiFetch<ClosureFormOptions>(`/school/closures/form-options/${query}`).catch(() => null)
+    if (!options || mine !== optionsRequest.current) return // failed, or the dates moved on: keep what is shown
+    const coverage = options.coverage ?? {}
+    setClosureOptions({ courses: options.courses ?? [], coverage })
+    setNewClosure((c) => (c.extends_packages
+      ? { ...c, excluded_packages: proposedExclusions(closurePackages, coverage, c.some_courses_open ? c.open_courses : [], c.excluded_packages, c.touched_packages) }
+      : c))
+  }
+
   // "Edit" on a saved closure: the same form, filled with what was saved. Every
   // package tick of a saved closure is the school's own choice: changing the
   // courses here shows what they mean for each package and moves no tick.
@@ -260,28 +283,54 @@ export default function SchoolSettingsPage() {
       open_courses: [...(c.open_courses ?? [])],
       touched_packages: closurePackages.map((p) => p.id),
     })
+    loadClosureOptions(c.date, c.end_date ?? '')
     closureFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
-  function cancelEditClosure() {
+  function resetClosureForm() {
     setEditingClosure(null)
-    setClosureError(null)
     setNewClosure(EMPTY_CLOSURE)
+    loadClosureOptions('', '')
+  }
+
+  function cancelEditClosure() {
+    setClosureError(null)
+    resetClosureForm()
   }
 
   async function saveClosure() {
     if (!newClosure.date) return
     const editing = editingClosure
     const openNow = newClosure.some_courses_open ? newClosure.open_courses : []
+    // The list of packages is the school's answer only if the form could show
+    // one: when the catalog did not load nothing is sent, and the server's
+    // own proposal stands (a new closure) or the saved list does (an edit).
+    const listShown = !newClosure.extends_packages || closurePackagesLoaded
+    const excludedNow = newClosure.extends_packages ? newClosure.excluded_packages : []
+
+    // An edit sends only what the school changed. A list of packages sent back
+    // as it was is still completed by the server (an HQ package flagged out
+    // since), and a corrected note must not take days away from anyone.
+    const patch: Record<string, unknown> = {}
+    if (editing) {
+      if (editing.date !== newClosure.date) patch.date = newClosure.date
+      if ((editing.end_date ?? null) !== (newClosure.end_date || null)) patch.end_date = newClosure.end_date || null
+      if ((editing.notes ?? '') !== newClosure.notes) patch.notes = newClosure.notes
+      if (editing.extends_packages !== newClosure.extends_packages) patch.extends_packages = newClosure.extends_packages
+      if (newClosure.extends_packages && listShown
+          && (!editing.extends_packages || !sameIds(editing.excluded_packages ?? [], excludedNow))) patch.excluded_packages = excludedNow
+      if (!sameIds(editing.open_courses ?? [], openNow)) patch.open_courses = openNow
+      if (Object.keys(patch).length === 0) {
+        cancelEditClosure()
+        return
+      }
+    }
     // Rewriting a closure that already gave its days back recomputes the
     // expiry of every package it touched (students/extensions.py): say so
     // first, as removing it does. The notes and the courses move no package.
-    if (editing && editing.extended_count > 0 && (
-      editing.date !== newClosure.date
-      || (editing.end_date || editing.date) !== (newClosure.end_date || newClosure.date)
-      || editing.extends_packages !== newClosure.extends_packages
-      || (newClosure.extends_packages && !sameIds(editing.excluded_packages ?? [], newClosure.excluded_packages))
-    ) && !window.confirm(t('closureEditConfirm', { count: editing.extended_count }))) return
+    const movesPackages = ['date', 'end_date', 'extends_packages', 'excluded_packages'].some((field) => field in patch)
+    if (editing && editing.extended_count > 0 && movesPackages
+        && !window.confirm(t('closureEditConfirm', { count: editing.extended_count }))) return
 
     setAddingClosure(true)
     setClosureError(null)
@@ -294,18 +343,7 @@ export default function SchoolSettingsPage() {
     // e si mostra la sua risposta, invece di aggiustare i dati di nascosto.
     try {
       const data = editing
-        ? await apiFetch<Closure>(`/school/closures/${editing.id}/`, {
-          method: 'PATCH',
-          body: JSON.stringify({
-            date: newClosure.date,
-            end_date: newClosure.end_date || null,
-            notes: newClosure.notes || '',
-            extends_packages: newClosure.extends_packages,
-            // not giving days back: the saved list says nothing, leave it alone
-            ...(newClosure.extends_packages ? { excluded_packages: newClosure.excluded_packages } : {}),
-            open_courses: openNow,
-          }),
-        })
+        ? await apiFetch<Closure>(`/school/closures/${editing.id}/`, { method: 'PATCH', body: JSON.stringify(patch) })
         : await apiFetch<Closure>('/school/closures/', {
           method: 'POST',
           body: JSON.stringify({
@@ -314,14 +352,16 @@ export default function SchoolSettingsPage() {
             type: 'full_day',
             notes: newClosure.notes || '',
             extends_packages: newClosure.extends_packages,
-            excluded_packages: newClosure.extends_packages ? newClosure.excluded_packages : [],
+            ...(listShown ? { excluded_packages: excludedNow } : {}),
             open_courses: openNow,
           }),
         })
-      setClosures((c) => [...c.filter((x) => x.id !== data.id), data].sort((a, b) => a.date.localeCompare(b.date)))
+      // The days a closure gives back are counted in open days, so the other
+      // rows' "N packages extended" can move with an edit: read them again
+      const fresh = editing && movesPackages ? await apiFetch<Closure[]>('/school/closures/').catch(() => null) : null
+      setClosures((c) => (fresh ?? [...c.filter((x) => x.id !== data.id), data]).sort((a, b) => a.date.localeCompare(b.date)))
       if (data.extends_packages) setClosureNotice(data.extended_count)
-      setEditingClosure(null)
-      setNewClosure(EMPTY_CLOSURE)
+      resetClosureForm()
     } catch (err) {
       const body = err instanceof ApiError && typeof err.body === 'object' && err.body
         ? (err.body as Record<string, unknown>) : null
@@ -358,6 +398,7 @@ export default function SchoolSettingsPage() {
   // The courses that go on in the closure being written, and the packages the
   // form proposes to leave out for them (the school's own ticks are kept)
   const openCourses = newClosure.some_courses_open ? newClosure.open_courses : []
+  const unlistedOpen = newClosure.open_courses.filter((id) => !closureOptions.courses.some((course) => course.id === id))
   function withOpenCourses(c: typeof EMPTY_CLOSURE, someOpen: boolean, courses: string[]): typeof EMPTY_CLOSURE {
     return {
       ...c,
@@ -568,7 +609,10 @@ export default function SchoolSettingsPage() {
               <input
                 type="date"
                 value={newClosure.date}
-                onChange={(e) => setNewClosure((c) => ({ ...c, date: e.target.value }))}
+                onChange={(e) => {
+                  setNewClosure((c) => ({ ...c, date: e.target.value }))
+                  loadClosureOptions(e.target.value, newClosure.end_date)
+                }}
                 className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#6B1F3A]/20 bg-white"
               />
             </div>
@@ -578,7 +622,10 @@ export default function SchoolSettingsPage() {
                 type="date"
                 value={newClosure.end_date}
                 min={newClosure.date || undefined}
-                onChange={(e) => setNewClosure((c) => ({ ...c, end_date: e.target.value }))}
+                onChange={(e) => {
+                  setNewClosure((c) => ({ ...c, end_date: e.target.value }))
+                  loadClosureOptions(newClosure.date, e.target.value)
+                }}
                 className="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#6B1F3A]/20 bg-white"
               />
             </div>
@@ -598,7 +645,7 @@ export default function SchoolSettingsPage() {
           {newClosure.some_courses_open && (
             <div className="ml-6 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
               <p className="text-xs font-medium text-gray-700 mb-2">{t('closureCoursesTitle')}</p>
-              {closureOptions.courses.length === 0 ? (
+              {closureOptions.courses.length === 0 && unlistedOpen.length === 0 ? (
                 <p className="text-xs text-gray-400">{t('closureNoCourses')}</p>
               ) : (
                 <div className="flex flex-wrap gap-x-4 gap-y-1.5">
@@ -619,6 +666,19 @@ export default function SchoolSettingsPage() {
                       </span>
                     </label>
                   ))}
+                  {/* Named by the saved closure and no longer listed (deactivated,
+                      an event back in approval): they can only be taken off */}
+                  {unlistedOpen.length > 0 && (
+                    <label className="flex items-center gap-1.5 text-sm text-gray-500 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked
+                        onChange={() => setNewClosure((c) => withOpenCourses(c, true, c.open_courses.filter((id) => !unlistedOpen.includes(id))))}
+                        className="rounded border-gray-300 text-[#6B1F3A] focus:ring-[#6B1F3A]/20"
+                      />
+                      <span>{t('closureOtherCourses', { count: unlistedOpen.length })}</span>
+                    </label>
+                  )}
                 </div>
               )}
             </div>
@@ -648,7 +708,9 @@ export default function SchoolSettingsPage() {
             <div className="ml-6 rounded-lg border border-gray-100 bg-gray-50 px-3 py-2.5">
               <p className="text-xs font-medium text-gray-700">{t('closurePackagesTitle')}</p>
               <p className="text-xs text-gray-400 mt-0.5 mb-2">{t('closurePackagesHelp')}</p>
-              {closurePackages.length === 0 ? (
+              {!closurePackagesLoaded ? (
+                <p className="text-xs text-amber-700">{t('closurePackagesUnavailable')}</p>
+              ) : closurePackages.length === 0 ? (
                 <p className="text-xs text-gray-400">{t('closureNoPackages')}</p>
               ) : (
                 <div className="space-y-1.5">
@@ -756,11 +818,11 @@ export default function SchoolSettingsPage() {
                   <div className="flex items-center gap-3 ml-4 shrink-0">
                     {/* A partial closure (Django admin) has an hour this form does not show */}
                     {(c.type ?? 'full_day') === 'full_day' && (
-                      <button onClick={() => editClosure(c)} disabled={editingThis} className="text-xs text-gray-500 hover:text-gray-800 disabled:opacity-40">
+                      <button onClick={() => editClosure(c)} disabled={editingThis || addingClosure} className="text-xs text-gray-500 hover:text-gray-800 disabled:opacity-40">
                         {t('closureEdit')}
                       </button>
                     )}
-                    <button onClick={() => deleteClosure(c)} className="text-xs text-red-400 hover:text-red-600">
+                    <button onClick={() => deleteClosure(c)} disabled={addingClosure} className="text-xs text-red-400 hover:text-red-600 disabled:opacity-40">
                       {t('remove')}
                     </button>
                   </div>

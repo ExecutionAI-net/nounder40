@@ -2760,6 +2760,7 @@
       "closurePackageMixed": "Einige seiner Kurse laufen weiter.",
       "closurePackageStranded": "Keiner seiner Kurse läuft weiter: Wer dieses Paket hat, kann nicht buchen und erhält die Tage nicht zurück.",
       "closureNoPackages": "Noch keine Pakete im Katalog: jedes später gekaufte Paket erhält diese Tage.",
+      "closurePackagesUnavailable": "Die Paketliste ist nicht verfügbar: Es gilt der Vorschlag aus dem Formular jedes Pakets oder die für diese Schließung bereits gespeicherte Auswahl.",
       "closureDaysGiven": "{count, plural, one {# Tag zurückgegeben} other {# Tage zurückgegeben}}",
       "closureExcept": "außer {names}",
       "closureInactiveTag": "deaktiviert",

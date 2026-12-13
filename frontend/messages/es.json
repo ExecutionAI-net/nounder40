@@ -2760,6 +2760,7 @@
       "closurePackageMixed": "Algunos de sus cursos continúan.",
       "closurePackageStranded": "Ninguno de sus cursos continúa: quien tiene este paquete no puede reservar y no recibe los días.",
       "closureNoPackages": "Aún no hay paquetes en el catálogo: todos los que se compren después recibirán estos días.",
+      "closurePackagesUnavailable": "La lista de paquetes no está disponible: se mantiene la propuesta configurada en el formulario de cada paquete, o la elección ya guardada para este cierre.",
       "closureDaysGiven": "{count, plural, one {# día devuelto} other {# días devueltos}}",
       "closureExcept": "salvo {names}",
       "closureInactiveTag": "desactivado",

@@ -2760,6 +2760,7 @@
       "closurePackageMixed": "Some of its courses go on.",
       "closurePackageStranded": "None of its courses goes on: whoever holds this package cannot book and gets no days back.",
       "closureNoPackages": "No packages in the catalog yet: every package bought later will get these days.",
+      "closurePackagesUnavailable": "The list of packages is not available: the proposal set in each package’s form stands, or the choice already saved for this closure.",
       "closureDaysGiven": "{count, plural, one {# day given back} other {# days given back}}",
       "closureExcept": "except {names}",
       "closureInactiveTag": "inactive",

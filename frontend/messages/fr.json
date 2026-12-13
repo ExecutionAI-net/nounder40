@@ -2760,6 +2760,7 @@
       "closurePackageMixed": "Certains de ses cours continuent.",
       "closurePackageStranded": "Aucun de ses cours ne continue : qui détient ce forfait ne peut pas réserver et ne reçoit pas les jours.",
       "closureNoPackages": "Aucun forfait au catalogue : chaque forfait acheté ensuite recevra ces jours.",
+      "closurePackagesUnavailable": "La liste des forfaits n’est pas disponible : la proposition définie dans le formulaire de chaque forfait reste valable, ou le choix déjà enregistré pour cette fermeture.",
       "closureDaysGiven": "{count, plural, one {# jour rendu} other {# jours rendus}}",
       "closureExcept": "sauf {names}",
       "closureInactiveTag": "désactivé",

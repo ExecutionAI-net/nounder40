@@ -84,9 +84,13 @@ held elsewhere.
   closure" lists the school's active courses (special events while HQ's
   approval stands). The package checklist below then says, for each
   package, what the courses chosen mean for it — by the booking engine's
-  own rule, read on the lessons each course has ahead: a lesson carries
-  its own delivery mode, so a room course with a Zoom day counts for both
-  kinds of package (`bookings.services.package_covers_course`, served by
+  own rule, read on each course's lessons: a lesson carries its own
+  delivery mode, so a room course with a Zoom day counts for both kinds of
+  package. The lessons read are those of the closure's own days — the form
+  asks again with `?from=&to=` whenever the dates change, so one Zoom class
+  next week does not make a room course "on Zoom" over Christmas — and the
+  ones ahead for a course with none on those days
+  (`bookings.services.package_covers_course`, served by
   `GET /api/school/closures/form-options/` as `coverage`):
   - every course it can book goes on → proposed **unticked** (it loses
     nothing);
@@ -98,17 +102,26 @@ held elsewhere.
   A package the school ticked or unticked by hand keeps the school's choice
   when the courses change, and the list the form sends is the school's
   answer, empty included: only a closure created with no list at all (the
-  admin, a bare API call) is filled with the proposal.
+  admin, a bare API call, a role that cannot read the catalog — the form
+  then shows no list and sends none) is filled with the proposal.
 - **Editing a saved closure.** "Edit" on a row of the Settings list fills
-  the same form with the saved closure and saves it with a `PATCH`: dates,
-  note, courses, whether the days are given back, and the package list
-  only while they are. Every tick of a saved closure counts as the school's
-  own: changing the courses there shows what they mean for each package
-  and moves no tick. When the closure already extended packages and the
-  dates or the packages change, the form warns first that the expiries are
-  recomputed (`schools/signals.py` does it on save, as it always did for
-  the admin). A partial closure (Django admin only) has no "Edit": the
-  form writes whole days.
+  the same form with the saved closure and saves it with a `PATCH` of
+  **only what the school changed**: a package list sent back as it was
+  would still be completed by the server (an HQ package flagged out since)
+  and a corrected note must take days away from no one. Every tick of a
+  saved closure counts as the school's own: changing the courses there
+  shows what they mean for each package and moves no tick. When the
+  closure already extended packages and the dates or the packages change,
+  the form warns first that the expiries are recomputed
+  (`schools/signals.py` does it on save, as it always did for the admin).
+  A course the closure names and the form no longer lists (deactivated, an
+  event back in approval) shows as one entry that can be taken off; ids a
+  saved closure already holds are not validated again, so a course or a
+  package deleted since does not block the save. A partial closure (Django
+  admin only) has no "Edit": the form writes whole days. Not covered:
+  moving the dates of a closure that gave no days back can still shift, by
+  the overlap, the days another closure gave — with no warning, as when
+  such a closure is created or removed.
 - **The school calendar.** A closure day on which some courses go on shows
   an open lock and "· some courses go on" after the note, instead of
   reading as shut for everyone. A course goes on only if every closure

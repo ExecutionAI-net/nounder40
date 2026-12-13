@@ -208,6 +208,12 @@ class SchoolClosureSerializer(serializers.ModelSerializer):
         return self.initial_data.get("school") \
             or (self.context.get("request") and getattr(self.context["request"].user, "active_school_id", None))
 
+    def _already_saved(self, field) -> set:
+        # What a saved closure already names is not asked about again: a
+        # course or a package deleted since would otherwise make every later
+        # save of that closure fail, a changed note included.
+        return set(map(str, getattr(self.instance, field, None) or [])) if self.instance is not None else set()
+
     def validate_excluded_packages(self, value):
         """Ids of the school's own or HQ's packages, as strings. A malformed
         id is a 400 here, not a 500 from the UUID column (core.params)."""
@@ -223,7 +229,7 @@ class SchoolClosureSerializer(serializers.ModelSerializer):
             return []
         known = set(map(str, Package.objects.filter(pk__in=ids).filter(
             Q(school_id=self._school_id()) | Q(school__isnull=True)
-        ).values_list("pk", flat=True)))
+        ).values_list("pk", flat=True))) | self._already_saved("excluded_packages")
         unknown = [i for i in ids if i not in known]
         if unknown:
             raise serializers.ValidationError(f"Unknown package: {', '.join(unknown)}")
@@ -243,6 +249,7 @@ class SchoolClosureSerializer(serializers.ModelSerializer):
         if not ids:
             return []
         known = set(map(str, Course.objects.filter(pk__in=ids, school_id=self._school_id()).values_list("pk", flat=True)))
+        known |= self._already_saved("open_courses")
         unknown = [i for i in ids if i not in known]
         if unknown:
             raise serializers.ValidationError(f"Unknown course: {', '.join(unknown)}")
